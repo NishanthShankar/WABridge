@@ -207,6 +207,8 @@ function resolveEncryptionKey(
           '  max_retry_minutes: 30',
           '  base_delay_ms: 1000',
           '  max_delay_ms: 60000',
+          '  slow_delay_ms: 300000',
+          '  alert_after_minutes: 10',
           '',
         ].join('\n'),
       );

@@ -10,13 +10,20 @@ export const configSchema = z.object({
     .object({
       browser_name: z.string().default('openWA'),
       mark_online: z.boolean().default(false),
+      // An unlinked number shows QR codes only this long after somebody asks to pair it
+      pairing_window_minutes: z.number().min(1).default(10),
     })
     .default({}),
   reconnect: z
     .object({
+      // After this long without a connection, retries slow down to slow_delay_ms.
+      // They never stop, and the saved login is never deleted for being offline.
       max_retry_minutes: z.number().default(30),
       base_delay_ms: z.number().default(1000),
       max_delay_ms: z.number().default(60000),
+      slow_delay_ms: z.number().default(300000),
+      // connection.down is sent to catch-all webhooks after this long without a connection
+      alert_after_minutes: z.number().min(0).default(10),
     })
     .default({}),
   rate_limit: z

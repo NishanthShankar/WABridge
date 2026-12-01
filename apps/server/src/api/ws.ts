@@ -17,6 +17,8 @@ export function createWebSocketHandler(
   app: Hono,
   getHealth: GetHealthFn,
   apiKey?: string,
+  /** Called for each authenticated client once it has the status: send it anything more. */
+  onClient?: (send: (message: object) => void) => void,
 ) {
   const { injectWebSocket, upgradeWebSocket } = createNodeWebSocket({
     app,
@@ -40,6 +42,7 @@ export function createWebSocketHandler(
       ws.send(
         JSON.stringify({ type: 'status', data: getHealth() }),
       );
+      onClient?.((message) => ws.send(JSON.stringify(message)));
     },
     onClose(_evt, ws) {
       clients.delete(ws);

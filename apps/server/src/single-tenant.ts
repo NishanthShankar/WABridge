@@ -89,7 +89,12 @@ export async function createSingleTenantPlugin(params: {
     // WS: use the existing simple broadcast handler
     setupWebSocket(app: Hono) {
       const { wsHandler, broadcast, injectWebSocket } =
-        createWebSocketHandler(app, () => connectionManager.getHealth(), apiKey);
+        createWebSocketHandler(app, () => connectionManager.getHealth(), apiKey, (send) => {
+          // Somebody opened the dashboard: that is a pairing request for an unlinked number.
+          // A QR already on hand is sent now; a new one follows as a `qr` broadcast.
+          const qr = connectionManager.getLastQr();
+          if (qr) send({ type: 'qr', data: qr });
+        });
 
       // Point the late-bound wrapper to the real broadcast
       broadcastFn = broadcast;

@@ -107,6 +107,8 @@ Check WhatsApp connection status. **No authentication required.**
   "connectedAt": "2025-01-15T10:00:00.000Z",
   "lastDisconnect": null,
   "reconnectAttempts": 0,
+  "downSince": null,
+  "linked": true,
   "account": {
     "phoneNumber": "919876543210",
     "name": "My Business"
@@ -121,6 +123,8 @@ Check WhatsApp connection status. **No authentication required.**
 | `connectedAt` | string \| null | ISO timestamp when connected |
 | `lastDisconnect` | object \| null | Last disconnect info (`reason`, `code`, `at`) |
 | `reconnectAttempts` | number | Current reconnect attempt count |
+| `downSince` | string \| null | Since when a linked number has been without a connection. `null` when connected or when no number is linked |
+| `linked` | boolean | A WhatsApp number is linked. `false` means somebody has to scan a QR |
 | `account` | object \| null | Connected WhatsApp account (`phoneNumber`, `name`) |
 
 ---
@@ -1644,6 +1648,27 @@ In a group, `from` is the member who wrote. `quoted` is null unless the message 
 Every webhook, of every kind, carries **`accountPhone`**: the number of yours it is about. With more than one number on a tenant, that is how you tell them apart. It is absent only before the number has connected since the last boot (`bridge.started` can be such a case).
 
 Also sent to `allEvents` webhooks: `bridge.started` (see [Private requests](#private-requests)) and `message.status` for private messages.
+
+### Webhooks: `connection.down`, `connection.restored`
+
+Sent to catch-all webhooks with `allEvents`, so you hear about a number that is not working without polling `/api/health`.
+
+```json
+{ "event": "connection.down", "eventId": "...", "timestamp": "...", "reason": "clientOutdated", "code": 405,
+  "since": "2026-12-01T00:18:40.000Z", "needsPairing": false }
+{ "event": "connection.restored", "eventId": "...", "timestamp": "...", "downSince": "2026-12-01T00:18:40.000Z" }
+```
+
+- `connection.down` is sent once per outage: after `reconnect.alert_after_minutes` (default 10) without a connection, or at once when WhatsApp says the number is logged out or forbidden.
+- **`needsPairing: false`**: the number is still linked. The server keeps the login and keeps retrying, for as long as it takes; `connection.restored` follows when it is back. Nothing to do, unless `reason` is `clientOutdated` for a long time: then WhatsApp is refusing this server's client version and the server may need updating.
+- **`needsPairing: true`**: the number was unlinked (`loggedOut`: removed on the phone; `forbidden`: possibly banned). Somebody has to scan a QR again.
+
+### How a number stays linked
+
+- The login is deleted only when WhatsApp says it is dead (`loggedOut`, `forbidden`) or on an explicit reset. Being unable to connect, for however long, never deletes it. After `reconnect.max_retry_minutes` the retries slow down to one every `reconnect.slow_delay_ms`; they do not stop.
+- A deleted login is first copied to the `auth_state_archive` table (the newest three are kept).
+- The WhatsApp Web version presented on connect is read from `web.whatsapp.com`, then from the Baileys repository, then the last version that connected. A version WhatsApp refuses (`405`, reason `clientOutdated`) is skipped for 30 minutes.
+- A number that is not linked asks WhatsApp for QR codes only for `whatsapp.pairing_window_minutes` (default 10) after the server starts or after somebody asks for the QR (opening the dashboard, the pairing page, or a reset). Outside that window `status` is `pairing` with no QR; ask again and one arrives within seconds.
 
 Other events (allEvents only): `message.reaction` (`messageId`, `targetMessageId`, `targetFromMe`, `emoji`, null when removed), `message.edited` (`messageId` of the edited message, new `text`), `message.deleted` (`messageId`), `group.joined` (this account was added to a group, or created one: `author` is the phone of whoever added it, `authorLid` their LID when WhatsApp gave one, `owner` the phone of the group's creator, `participantCount`; `author` is null when WhatsApp hides the number and the bridge can't resolve it), `group.participants` (`action`: add, remove, promote, demote, modify; `participants: [{jid, phone, isMe}]`, `author`). Non-message events carry an `eventId` to de-duplicate on.
 

@@ -33,8 +33,15 @@ vi.mock('@whiskeysockets/baileys', () => ({
   },
   DisconnectReason: { loggedOut: 401 },
   // Held open until the test releases it: this is the window destroy() can land in.
-  fetchLatestBaileysVersion: () =>
-    new Promise((resolve) => h.releaseVersion.push(() => resolve({ version: [2, 3000, 1] }))),
+  fetchLatestWaWebVersion: () =>
+    new Promise((resolve) =>
+      h.releaseVersion.push(() => resolve({ version: [2, 3000, 1], isLatest: true })),
+    ),
+  fetchLatestBaileysVersion: async () => ({ version: [2, 3000, 1], isLatest: true }),
+}));
+vi.mock('../../webhooks/connection-events.js', () => ({
+  announceConnectionDown: () => {},
+  announceConnectionRestored: () => {},
 }));
 vi.mock('../auth-state.js', () => ({
   useSQLiteAuthState: async () => ({ state: {}, saveCreds: h.saveCreds }),
@@ -42,12 +49,14 @@ vi.mock('../auth-state.js', () => ({
 
 import { configSchema } from '../../config/schema.js';
 import { ConnectionManager } from '../socket.js';
+import { resetWaVersionState } from '../wa-version.js';
 
 const tick = () => new Promise((r) => setTimeout(r, 0));
 const manager = (broadcasts: object[] = []) =>
   new ConnectionManager({} as never, configSchema.parse({}), (m) => broadcasts.push(m), pino({ level: 'silent' }), 'k'.repeat(32));
 
 beforeEach(() => {
+  resetWaVersionState();
   h.sockets.length = 0;
   h.releaseVersion.length = 0;
   h.saveCreds.mockReset();

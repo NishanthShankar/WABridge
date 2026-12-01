@@ -21,6 +21,25 @@ export const authState = sqliteTable('auth_state', {
     .$defaultFn(() => new Date()),
 });
 
+/**
+ * Logins that were dropped (logged out, banned, reset by hand), kept so a mistaken drop can
+ * be undone. One batch per drop; only the newest few batches are kept.
+ */
+export const authStateArchive = sqliteTable(
+  'auth_state_archive',
+  {
+    id: integer('id').primaryKey({ autoIncrement: true }),
+    batch: text('batch').notNull(),
+    /** logged_out | forbidden | reset */
+    reason: text('reason').notNull(),
+    key: text('key').notNull(),
+    /** Encrypted JSON blob, exactly as it was in auth_state */
+    value: text('value').notNull(),
+    archivedAt: integer('archived_at', { mode: 'timestamp' }).notNull(),
+  },
+  (table) => [index('auth_state_archive_batch_idx').on(table.batch)],
+);
+
 /** Session metadata (for health/status reporting) */
 export const sessionMeta = sqliteTable('session_meta', {
   key: text('key').primaryKey(),

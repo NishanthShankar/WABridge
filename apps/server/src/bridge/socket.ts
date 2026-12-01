@@ -1,22 +1,49 @@
 import makeWASocket, {
   DisconnectReason,
-  fetchLatestBaileysVersion,
   type ConnectionState,
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
 import QRCode from 'qrcode';
 import pino, { type Logger } from 'pino';
+import { eq, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import type { AppConfig } from '../config/schema.js';
 import { useSQLiteAuthState } from './auth-state.js';
-import { authState as authStateTable } from '../db/schema.js';
+import {
+  authState as authStateTable,
+  authStateArchive,
+  sessionMeta,
+} from '../db/schema.js';
 import type { ConnectionHealth, ConnectionStatus } from './types.js';
 import {
   calculateBackoff,
   isRetryWindowExhausted,
 } from './reconnect.js';
+import {
+  reportVersionAccepted,
+  reportVersionRejected,
+  resolveWaVersion,
+  seedLastGoodVersion,
+  type WaVersion,
+} from './wa-version.js';
 import { safeDispatcher } from '../net/safe-fetch.js';
+import {
+  announceConnectionDown,
+  announceConnectionRestored,
+} from '../webhooks/connection-events.js';
+import type { createDatabase } from '../db/client.js';
+
+/** WhatsApp refuses the client version we presented. Not in Baileys' DisconnectReason. */
+const CLIENT_OUTDATED = 405;
+/** While WhatsApp refuses our version, do not ask more often than this. */
+const OUTDATED_MIN_DELAY_MS = 60_000;
+/** How many dropped logins to keep for undoing a drop. */
+const ARCHIVE_BATCHES_KEPT = 3;
+/** session_meta key: the WhatsApp Web version this account last connected with. */
+const VERSION_META_KEY = 'wa_version_ok';
+
+export type ArchiveReason = 'logged_out' | 'forbidden' | 'reset';
 
 /** Function signature for broadcasting messages to WebSocket clients */
 export type BroadcastFn = (message: object) => void;
@@ -26,8 +53,10 @@ export type BroadcastFn = (message: object) => void;
  * - Creates Baileys socket with encrypted auth state
  * - Broadcasts QR codes to WebSocket clients
  * - Handles all disconnect reasons per Baileys v7 spec
- * - Reconnects with exponential backoff (up to 30 minutes)
- * - Resets to pairing mode on permanent failure
+ * - Reconnects with exponential backoff, then slowly, for as long as it takes
+ * - Drops the saved login only when WhatsApp says it is dead (logged out, forbidden) or an
+ *   admin resets it, and archives it first. Being offline, for however long, never drops it.
+ * - An unlinked number asks WhatsApp for QR codes only while somebody is pairing it
  *
  * PITFALL AVOIDANCE:
  * - Does NOT send ACKs (Baileys v7 removed them -- WhatsApp bans for ACK sending)
@@ -53,11 +82,26 @@ export class ConnectionManager {
   private account: { phoneNumber: string; name: string } | null = null;
   private lastQrDataUrl: string | null = null;
   private lastQrRaw: string | null = null;
+  /** A WhatsApp number is linked (the saved login names an account). Set on every connect. */
+  private linked = false;
+  /** An unlinked number keeps a socket open for QR codes until this time (ms). */
+  private pairingUntil = 0;
+  /** Unlinked and nobody is pairing: no socket, no retries, until pairing is requested. */
+  private pairingIdle = false;
+  /** The WhatsApp Web version the current socket presented. */
+  private currentVersion: WaVersion | null = null;
+  /** Since when a linked number has been without a connection. */
+  private downSince: Date | null = null;
+  /** connection.down has been sent for the current outage. */
+  private downAnnounced = false;
 
   /** Callbacks invoked every time the connection opens (including reconnections) */
   private connectedCallbacks: Array<(sock: ReturnType<typeof makeWASocket>) => void> = [];
 
   private readonly maxRetryMs: number;
+  private readonly slowDelayMs: number;
+  private readonly alertAfterMs: number;
+  private readonly pairingWindowMs: number;
   private readonly backoffConfig: {
     baseDelayMs: number;
     maxDelayMs: number;
@@ -71,6 +115,9 @@ export class ConnectionManager {
     private readonly masterKey: string,
   ) {
     this.maxRetryMs = config.reconnect.max_retry_minutes * 60 * 1000;
+    this.slowDelayMs = config.reconnect.slow_delay_ms;
+    this.alertAfterMs = config.reconnect.alert_after_minutes * 60 * 1000;
+    this.pairingWindowMs = config.whatsapp.pairing_window_minutes * 60 * 1000;
     this.backoffConfig = {
       baseDelayMs: config.reconnect.base_delay_ms,
       maxDelayMs: config.reconnect.max_delay_ms,
@@ -98,18 +145,46 @@ export class ConnectionManager {
           }
         : null,
       reconnectAttempts: this.reconnectAttempt,
+      downSince: this.downSince?.toISOString() ?? null,
+      linked: this.linked,
       account: this.account,
     };
   }
 
-  /** Returns the last QR data URL (for sending to newly connected WS clients). */
+  /**
+   * Returns the last QR data URL (for sending to newly connected WS clients).
+   * Asking for the QR counts as a pairing request: see requestPairing().
+   */
   getLastQr(): string | null {
+    this.requestPairing();
     return this.lastQrDataUrl;
   }
 
-  /** Returns the raw WhatsApp QR string (for callers that want to render their own image). */
+  /**
+   * Returns the raw WhatsApp QR string (for callers that want to render their own image).
+   * Asking for the QR counts as a pairing request: see requestPairing().
+   */
   getLastQrRaw(): string | null {
+    this.requestPairing();
     return this.lastQrRaw;
+  }
+
+  /**
+   * Somebody wants to link a number. An unlinked account only talks to WhatsApp for
+   * pairing_window_minutes after the last such request; without this it would ask for QR
+   * codes around the clock, which nobody scans and WhatsApp can see.
+   * The first QR arrives a moment later (WebSocket `qr` event, or ask again).
+   * Does nothing when a number is linked.
+   */
+  requestPairing(): void {
+    if (this.destroyed || this.linked) return;
+    this.pairingUntil = Date.now() + this.pairingWindowMs;
+    if (!this.pairingIdle) return;
+    this.pairingIdle = false;
+    this.logger.info('Pairing requested -- asking WhatsApp for a QR code');
+    this.openSocket().catch((err) => {
+      this.logger.error({ err }, 'Failed to start pairing');
+    });
   }
 
   /**
@@ -118,6 +193,16 @@ export class ConnectionManager {
    * On subsequent runs, restores session from encrypted SQLite.
    */
   async connect(): Promise<void> {
+    if (this.destroyed) return;
+    // Starting (or restarting) an account opens the pairing window once, so a fresh install
+    // shows its QR without anyone asking.
+    this.pairingUntil = Date.now() + this.pairingWindowMs;
+    this.pairingIdle = false;
+    await this.openSocket();
+  }
+
+  /** Open a socket with the saved login. Reconnects come here, not through connect(). */
+  private async openSocket(): Promise<void> {
     if (this.destroyed) return;
     const generation = ++this.connectGeneration;
     // destroy() or a newer connect() may run while this one awaits below. Without this
@@ -133,10 +218,18 @@ export class ConnectionManager {
     );
     if (superseded()) return;
 
-    // Fetch latest WA Web version to avoid 405 disconnects from expired versions
-    const { version } = await fetchLatestBaileysVersion();
+    this.linked = Boolean(state.creds?.me?.id);
+    if (!this.linked && Date.now() > this.pairingUntil) {
+      this.idleUntilPairing();
+      return;
+    }
+
+    // WhatsApp refuses versions below a moving minimum (405): look the current one up
+    this.seedVersionFromDb();
+    const { version, source } = await resolveWaVersion(this.logger);
     if (superseded()) return;
-    this.logger.info({ version }, 'Using WA Web version');
+    this.currentVersion = version;
+    this.logger.info({ version, source }, 'Using WA Web version');
 
     const sock = makeWASocket({
       auth: state,
@@ -218,6 +311,17 @@ export class ConnectionManager {
       this.connectedAt = new Date();
       this.reconnectAttempt = 0;
       this.retryStartedAt = null;
+      this.linked = true;
+      this.pairingIdle = false;
+      if (this.currentVersion) {
+        reportVersionAccepted(this.currentVersion);
+        this.rememberVersion(this.currentVersion);
+      }
+      if (this.downSince && this.downAnnounced) {
+        announceConnectionRestored(this.database, this.logger, this.downSince);
+      }
+      this.downSince = null;
+      this.downAnnounced = false;
 
       // Extract account info from socket user
       if (this.sock?.user) {
@@ -255,8 +359,10 @@ export class ConnectionManager {
 
       // Look up the reason name from DisconnectReason enum
       const reasonName =
-        (DisconnectReason as Record<number, string>)[statusCode] ??
-        'unknown';
+        statusCode === CLIENT_OUTDATED
+          ? 'clientOutdated'
+          : ((DisconnectReason as Record<number, string>)[statusCode] ?? 'unknown');
+      if (this.linked && this.downSince === null) this.downSince = new Date();
 
       this.lastDisconnect = {
         reason: reasonName,
@@ -285,9 +391,10 @@ export class ConnectionManager {
       // Permanent: user unlinked device from phone
       case DisconnectReason.loggedOut: // 401
         this.logger.info(
-          'Logged out -- clearing credentials and resetting to pairing mode',
+          'Logged out -- archiving credentials and resetting to pairing mode',
         );
-        this.clearAuthState();
+        this.announceDown(true);
+        this.dropLogin('logged_out');
         this.resetToPairing();
         break;
 
@@ -311,10 +418,21 @@ export class ConnectionManager {
       // Forbidden: possible ban or policy violation
       case DisconnectReason.forbidden: // 403
         this.logger.error(
-          'Connection forbidden (possible ban) -- resetting to pairing mode',
+          'Connection forbidden (possible ban) -- archiving credentials and resetting to pairing mode',
         );
-        this.clearAuthState();
+        this.announceDown(true);
+        this.dropLogin('forbidden');
         this.resetToPairing();
+        break;
+
+      // WhatsApp refuses our client version. The login is fine; a newer version is needed.
+      case CLIENT_OUTDATED: // 405
+        if (this.currentVersion) reportVersionRejected(this.currentVersion);
+        this.logger.error(
+          { version: this.currentVersion },
+          'WhatsApp refused this client version (405) -- keeping the login, retrying with a fresh version',
+        );
+        this.reconnectWithBackoff(OUTDATED_MIN_DELAY_MS);
         break;
 
       // Transient: all other codes (408, 411, 428, 500, 503, etc.)
@@ -329,28 +447,39 @@ export class ConnectionManager {
   }
 
   /**
-   * Reconnect with exponential backoff.
-   * Gives up after 30 minutes (configurable) and resets to pairing mode.
+   * Reconnect with exponential backoff, for as long as it takes.
+   *
+   * A linked number is never given up on: after max_retry_minutes the retries slow down to
+   * slow_delay_ms, and the saved login stays where it is. Only WhatsApp saying the login is
+   * dead (401, 403) drops it. An outage on WhatsApp's side, however long, must not cost a
+   * re-pairing.
+   *
+   * An unlinked number has nothing to reconnect to: it retries only while somebody is
+   * pairing, then waits for the next pairing request.
    */
-  private reconnectWithBackoff(): void {
+  private reconnectWithBackoff(minDelayMs = 0): void {
     if (this.destroyed) return;
+
+    if (!this.linked && Date.now() > this.pairingUntil) {
+      this.idleUntilPairing();
+      return;
+    }
+
     if (this.retryStartedAt === null) {
       this.retryStartedAt = new Date();
     }
 
-    if (isRetryWindowExhausted(this.retryStartedAt, this.maxRetryMs)) {
-      this.logger.warn(
-        'Retry window exhausted (%d min) -- resetting to pairing mode',
-        this.config.reconnect.max_retry_minutes,
-      );
-      this.clearAuthState();
-      this.resetToPairing();
-      return;
+    if (this.linked && this.downSince && Date.now() - this.downSince.getTime() >= this.alertAfterMs) {
+      this.announceDown(false);
     }
 
-    const delay = calculateBackoff(
-      this.reconnectAttempt,
-      this.backoffConfig,
+    const slow =
+      this.linked && isRetryWindowExhausted(this.retryStartedAt, this.maxRetryMs);
+    const delay = Math.max(
+      minDelayMs,
+      slow
+        ? calculateBackoff(0, { baseDelayMs: this.slowDelayMs, maxDelayMs: this.slowDelayMs })
+        : calculateBackoff(this.reconnectAttempt, this.backoffConfig),
     );
     this.reconnectAttempt++;
 
@@ -361,11 +490,47 @@ export class ConnectionManager {
       {
         attempt: this.reconnectAttempt,
         delayMs: Math.round(delay),
+        slow,
       },
       'Scheduling reconnect',
     );
 
     this.scheduleReconnect(delay);
+  }
+
+  /** connection.down, once per outage. */
+  private announceDown(needsPairing: boolean): void {
+    if (this.downAnnounced || !this.linked) return;
+    this.downAnnounced = true;
+    const down = {
+      reason: this.lastDisconnect?.reason ?? 'unknown',
+      code: this.lastDisconnect?.code ?? 0,
+      since: this.downSince ?? new Date(),
+      needsPairing,
+    };
+    this.logger.error(
+      { ...down, since: down.since.toISOString() },
+      needsPairing
+        ? 'WhatsApp number unlinked -- it has to be paired again'
+        : 'WhatsApp still not connected -- login kept, retrying',
+    );
+    announceConnectionDown(this.database, this.logger, down);
+  }
+
+  /**
+   * Unlinked and nobody is pairing: close the socket and wait. requestPairing() (or asking
+   * for the QR) starts it again.
+   */
+  private idleUntilPairing(): void {
+    this.cleanupSocket();
+    this.pairingIdle = true;
+    this.reconnectAttempt = 0;
+    this.retryStartedAt = null;
+    this.status = 'pairing';
+    this.lastQrDataUrl = null;
+    this.lastQrRaw = null;
+    this.broadcast({ type: 'status', data: this.getHealth() });
+    this.logger.info('Not linked and nobody is pairing -- waiting for a pairing request');
   }
 
   /**
@@ -378,7 +543,7 @@ export class ConnectionManager {
     }
     this.reconnectTimer = setTimeout(() => {
       this.reconnectTimer = null;
-      this.connect().catch((err) => {
+      this.openSocket().catch((err) => {
         this.logger.error({ err }, 'Reconnect failed');
         this.reconnectWithBackoff();
       });
@@ -395,22 +560,97 @@ export class ConnectionManager {
     this.status = 'pairing';
     this.account = null;
     this.connectedAt = null;
+    this.downSince = null;
+    this.downAnnounced = false;
 
     this.connect().catch((err) => {
       this.logger.error({ err }, 'Failed to reset to pairing mode');
     });
   }
 
+  /** The database with its full type (the constructor takes the bare drizzle one). */
+  private get database(): ReturnType<typeof createDatabase> {
+    return this.db as unknown as ReturnType<typeof createDatabase>;
+  }
+
   /**
-   * Clear all auth state from the database.
-   * Used when credentials are permanently invalid (logged out, banned).
+   * Drop the saved login, keeping a copy in auth_state_archive.
+   * Only for a login that is dead (logged out, forbidden) or reset by an admin. Never call
+   * this for being offline: see reconnectWithBackoff().
    */
-  private clearAuthState(): void {
+  private dropLogin(reason: ArchiveReason): void {
     try {
-      this.db.delete(authStateTable).run();
-      this.logger.info('Auth state cleared from database');
+      this.db.transaction((tx) => {
+        if (this.linked) {
+          const batch = `${new Date().toISOString()}-${reason}`;
+          const now = Math.floor(Date.now() / 1000);
+          tx.run(sql`INSERT INTO auth_state_archive (batch, reason, key, value, archived_at)
+                     SELECT ${batch}, ${reason}, key, value, ${now} FROM auth_state`);
+          tx.run(sql`DELETE FROM auth_state_archive WHERE batch NOT IN (
+                       SELECT batch FROM auth_state_archive
+                       GROUP BY batch ORDER BY MAX(id) DESC LIMIT ${ARCHIVE_BATCHES_KEPT})`);
+        }
+        tx.delete(authStateTable).run();
+      });
+      this.linked = false;
+      this.logger.info({ reason }, 'Auth state archived and cleared');
     } catch (err) {
       this.logger.error({ err }, 'Failed to clear auth state');
+    }
+  }
+
+  /**
+   * Undo the last dropLogin(): put the newest archived login back and connect with it.
+   * Works only while the phone still lists this device as linked; if it does not, WhatsApp
+   * answers logged out and the login is dropped again. Returns false when nothing is archived.
+   */
+  async restoreArchivedLogin(): Promise<boolean> {
+    if (this.destroyed) return false;
+    const newest = this.db
+      .select({ batch: authStateArchive.batch })
+      .from(authStateArchive)
+      .orderBy(sql`${authStateArchive.id} DESC`)
+      .limit(1)
+      .get();
+    if (!newest) return false;
+
+    this.cleanupSocket();
+    this.db.transaction((tx) => {
+      tx.delete(authStateTable).run();
+      tx.run(sql`INSERT INTO auth_state (key, value, updated_at)
+                 SELECT key, value, archived_at FROM auth_state_archive
+                 WHERE batch = ${newest.batch}`);
+      tx.delete(authStateArchive).where(eq(authStateArchive.batch, newest.batch)).run();
+    });
+    this.logger.info({ batch: newest.batch }, 'Archived login restored -- connecting');
+    await this.connect();
+    return true;
+  }
+
+  /** Remember the version that just connected, for after a restart. */
+  private rememberVersion(version: WaVersion): void {
+    try {
+      const value = JSON.stringify(version);
+      this.db
+        .insert(sessionMeta)
+        .values({ key: VERSION_META_KEY, value })
+        .onConflictDoUpdate({ target: sessionMeta.key, set: { value } })
+        .run();
+    } catch (err) {
+      this.logger.debug({ err }, 'Could not save the WA Web version');
+    }
+  }
+
+  private seedVersionFromDb(): void {
+    try {
+      const row = this.db
+        .select()
+        .from(sessionMeta)
+        .where(eq(sessionMeta.key, VERSION_META_KEY))
+        .get();
+      if (row) seedLastGoodVersion(JSON.parse(row.value));
+    } catch {
+      // No saved version: the lookup has other sources
     }
   }
 
@@ -461,7 +701,9 @@ export class ConnectionManager {
   async forceResetToPairing(): Promise<void> {
     if (this.destroyed) return;
     this.cleanupSocket();
-    this.clearAuthState();
+    this.dropLogin('reset');
+    this.downSince = null;
+    this.downAnnounced = false;
     this.reconnectAttempt = 0;
     this.retryStartedAt = null;
     this.status = 'pairing';
