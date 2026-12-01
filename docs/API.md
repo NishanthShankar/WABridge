@@ -127,6 +127,37 @@ Check WhatsApp connection status. **No authentication required.**
 | `linked` | boolean | A WhatsApp number is linked. `false` means somebody has to scan a QR |
 | `account` | object \| null | Connected WhatsApp account (`phoneNumber`, `name`) |
 
+### POST /api/pairing-code
+
+Link a number by code instead of QR, for when the phone cannot scan a screen (the page is open on that same phone, say). Only for a number that is not linked.
+
+```json
+{ "phone": "919812345678" }
+```
+
+`phone` is the full number with country code. Spaces, `+`, `-`, `(`, `)` and `.` are ignored.
+
+**Response** `200`
+
+```json
+{ "code": "ABCD1234", "phone": "919812345678", "validForSeconds": 150 }
+```
+
+Show the code as `ABCD-1234`. On that phone: WhatsApp > Linked devices > Link a device > **Link with phone number instead**, then enter it. WhatsApp also sends the phone a notification. When the code is entered, `status` goes to `connected` (WebSocket `status` event, or `GET /api/health`), exactly as after a QR scan.
+
+- The code works for about `validForSeconds`. After that, ask for a new one. An unused code leaves nothing behind.
+- Each request voids the previous code. The QR stays usable alongside.
+- Anyone who has the code and the phone in hand can link: treat it like the QR.
+- If `whatsapp.browser_name` is set to a custom name, WhatsApp may refuse codes. Leave it unset.
+
+| Status | `error` | Meaning |
+|--------|---------|---------|
+| `400` | `invalid_phone` | Not a full number with country code (7 to 15 digits, no leading zero) |
+| `409` | `already_linked` | A number is linked. Reset it first |
+| `429` | `too_soon` | A request is in progress, or the last one was under 20 seconds ago |
+| `502` | `failed` | WhatsApp did not accept the request |
+| `503` | `not_ready` | WhatsApp is not answering. Try again in a minute |
+
 ---
 
 ## Contacts
@@ -1986,6 +2017,7 @@ All under `/tenant/users`, with `X-API-Key: sk_...`. A user id from another tena
 | `DELETE` | `/tenant/users/:id` | Disable. With `?purge=true`: unlink the device (only if the user is online at that moment) and delete the user, its key and all its data. Cannot be undone. |
 | `POST` | `/tenant/users/:id/rotate-key` | New key; the old one stops working at once. |
 | `POST` | `/tenant/users/:id/pairing-token` | `{ "ttlSeconds"? }` → `{ token, url, expiresAt }`. `GET url` shows this user's QR (see pairing tokens). The token only ever shows this user's QR. |
+| `POST` | `/pair/:token/code` | No key: the token is the permission. `{ "phone" }` → `{ code, phone, validForSeconds }`: link by code instead of QR, as [`POST /api/pairing-code`](#post-apipairing-code). `409 token_used` once the token has shown a connection. |
 | `POST` | `/tenant/users/:id/reconnect` | Drop the linked session and start pairing again. |
 
 A user looks like:

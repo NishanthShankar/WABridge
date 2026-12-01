@@ -4,6 +4,7 @@ import type { createDatabase } from './db/client.js';
 import type { AppConfig } from './config/schema.js';
 import type { RateLimiter } from './rate-limit/rate-limiter.js';
 import type { ConnectionHealth } from './bridge/types.js';
+import type { PairingCode } from './bridge/socket.js';
 
 type Database = ReturnType<typeof createDatabase>;
 type WASocket = ReturnType<typeof makeWASocket>;
@@ -23,6 +24,8 @@ export interface AppContext {
   broadcast: (message: object) => void;
   getSocket: () => WASocket | null;
   getHealth: () => ConnectionHealth;
+  /** Link by code instead of QR (POST /api/pairing-code). Absent: not offered. */
+  requestPairingCode?: (phone: string) => Promise<PairingCode>;
   tenantId: string; // empty string in single-tenant
   /**
    * Set on a request the client marked private: db is then the account's private database

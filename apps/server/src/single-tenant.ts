@@ -72,6 +72,7 @@ export async function createSingleTenantPlugin(params: {
     broadcast: (msg) => broadcastFn(msg),
     getSocket: () => connectionManager.getSocket(),
     getHealth: () => connectionManager.getHealth(),
+    requestPairingCode: (phone) => connectionManager.requestPairingCode(phone),
     tenantId: '',
   };
 

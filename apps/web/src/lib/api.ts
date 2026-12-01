@@ -79,9 +79,34 @@ function toSearchParams(params?: Record<string, unknown>): string {
   return '?' + new URLSearchParams(entries.map(([k, v]) => [k, String(v)])).toString();
 }
 
+export interface PairingCode {
+  /** Eight characters; shown as XXXX-XXXX */
+  code: string;
+  phone: string;
+  validForSeconds: number;
+}
+
 export const api = {
   // ─── Health ─────────────────────────────────────────────────────────────────
   health: () => fetchJSON<ConnectionHealth>('/health'),
+
+  /** Link by code instead of QR. Errors carry the server's own explanation. */
+  pairingCode: async (phone: string): Promise<PairingCode> => {
+    const res = await fetch(`${API_BASE}/pairing-code`, {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', ...authHeaders() },
+      body: JSON.stringify({ phone }),
+    });
+    if (res.status === 401) {
+      clearApiKey();
+      window.location.reload();
+    }
+    if (!res.ok) {
+      const err = await res.json().catch(() => ({}));
+      throw new ApiError(err.message || err.error || res.statusText, res.status);
+    }
+    return res.json() as Promise<PairingCode>;
+  },
 
   // ─── Contacts ───────────────────────────────────────────────────────────────
   contacts: {

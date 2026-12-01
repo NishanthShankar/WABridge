@@ -12,6 +12,10 @@ export interface ConnectionHealth {
     at: string;
   } | null;
   reconnectAttempts: number;
+  /** Since when a linked number has been without a connection */
+  downSince?: string | null;
+  /** false: no number is linked */
+  linked?: boolean;
   account: {
     phoneNumber: string;
     name: string;

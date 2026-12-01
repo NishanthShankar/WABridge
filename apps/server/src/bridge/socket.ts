@@ -43,6 +43,47 @@ const OUTDATED_MIN_DELAY_MS = 60_000;
 const ARCHIVE_BATCHES_KEPT = 3;
 /** session_meta key: the WhatsApp Web version this account last connected with. */
 const VERSION_META_KEY = 'wa_version_ok';
+/**
+ * session_meta key: a pairing code was requested and the number is not linked yet. Asking for
+ * a code writes the phone number into the saved login before anything is linked; if the code
+ * is never used, that half-made login has to be thrown away before the next attempt.
+ */
+const PAIRING_PENDING_META_KEY = 'pairing_code_pending';
+/** How long to wait for WhatsApp to be ready for a pairing code request. */
+const PAIRING_READY_TIMEOUT_MS = 20_000;
+/** Each request restarts the connection and voids the previous code: not more often than this. */
+const PAIRING_CODE_COOLDOWN_MS = 20_000;
+/**
+ * A code works until the connection it was requested on closes, and WhatsApp closes an
+ * unlinked connection after about 160 seconds. Told to the caller as a round figure.
+ */
+const PAIRING_CODE_VALID_SECONDS = 150;
+
+export type PairingCodeErrorCode =
+  | 'invalid_phone'
+  | 'already_linked'
+  | 'too_soon'
+  | 'not_ready'
+  | 'failed';
+
+export class PairingCodeError extends Error {
+  constructor(
+    public readonly code: PairingCodeErrorCode,
+    message: string,
+  ) {
+    super(message);
+    this.name = 'PairingCodeError';
+  }
+}
+
+export interface PairingCode {
+  /** Eight characters. WhatsApp shows them as XXXX-XXXX. */
+  code: string;
+  /** The number the code is for, digits only with country code. */
+  phone: string;
+  /** About how long the code can be entered on the phone. */
+  validForSeconds: number;
+}
 
 export type ArchiveReason = 'logged_out' | 'forbidden' | 'reset';
 
@@ -95,6 +136,10 @@ export class ConnectionManager {
   private downSince: Date | null = null;
   /** connection.down has been sent for the current outage. */
   private downAnnounced = false;
+  /** Called at the next QR (the socket is then ready for a pairing code) or the next close. */
+  private pairingReadyWaiters: Array<(ready: boolean) => void> = [];
+  private pairingCodeBusy = false;
+  private pairingCodeAt = 0;
 
   /** Callbacks invoked every time the connection opens (including reconnections) */
   private connectedCallbacks: Array<(sock: ReturnType<typeof makeWASocket>) => void> = [];
@@ -189,6 +234,81 @@ export class ConnectionManager {
   }
 
   /**
+   * Link by code instead of QR: ask WhatsApp for an eight-character code for this phone
+   * number. The owner of the number enters it on the phone under Linked devices > Link a
+   * device > Link with phone number instead. WhatsApp also sends that phone a notification.
+   *
+   * Opens a fresh connection for the request, so the code has its full lifetime. The QR stays
+   * usable alongside. Only for a number that is not linked: reset it first to link another.
+   */
+  async requestPairingCode(phone: string): Promise<PairingCode> {
+    const digits = String(phone ?? '').replace(/[\s()+.-]/g, '');
+    if (!/^[1-9]\d{6,14}$/.test(digits)) {
+      throw new PairingCodeError(
+        'invalid_phone',
+        'phone must be the full number with country code, digits only (e.g. 919812345678)',
+      );
+    }
+    if (this.destroyed) throw new PairingCodeError('not_ready', 'this account is shut down');
+    if (this.linked || this.status === 'connected') {
+      throw new PairingCodeError('already_linked', 'a number is already linked; reset it first');
+    }
+    if (this.pairingCodeBusy) {
+      throw new PairingCodeError('too_soon', 'a pairing code request is already in progress');
+    }
+    const wait = this.pairingCodeAt + PAIRING_CODE_COOLDOWN_MS - Date.now();
+    if (wait > 0) {
+      throw new PairingCodeError(
+        'too_soon',
+        `wait ${Math.ceil(wait / 1000)} s before asking for another code`,
+      );
+    }
+
+    this.pairingCodeBusy = true;
+    try {
+      this.pairingUntil = Date.now() + this.pairingWindowMs;
+      this.pairingIdle = false;
+      const ready = this.waitUntilPairingReady();
+      await this.openSocket();
+      if (!(await ready) || !this.sock) {
+        throw new PairingCodeError('not_ready', 'WhatsApp is not answering; try again in a minute');
+      }
+      // From here the saved login names this phone, linked or not: see PAIRING_PENDING_META_KEY
+      this.setMeta(PAIRING_PENDING_META_KEY, '1');
+      let code: string;
+      try {
+        code = await this.sock.requestPairingCode(digits);
+      } catch (err) {
+        this.logger.warn({ err: (err as Error).message }, 'Pairing code request failed');
+        throw new PairingCodeError('failed', 'WhatsApp did not accept the pairing code request');
+      }
+      this.pairingCodeAt = Date.now();
+      // The code itself is never logged: whoever has it can link a device to that number
+      this.logger.info('Pairing code issued -- waiting for it to be entered on the phone');
+      return { code, phone: digits, validForSeconds: PAIRING_CODE_VALID_SECONDS };
+    } finally {
+      this.pairingCodeBusy = false;
+    }
+  }
+
+  /** Resolves true at the next QR, false at the next close or after a timeout. */
+  private waitUntilPairingReady(): Promise<boolean> {
+    return new Promise<boolean>((resolve) => {
+      const done = (ready: boolean) => {
+        clearTimeout(timer);
+        this.pairingReadyWaiters = this.pairingReadyWaiters.filter((w) => w !== done);
+        resolve(ready);
+      };
+      const timer = setTimeout(() => done(false), PAIRING_READY_TIMEOUT_MS);
+      this.pairingReadyWaiters.push(done);
+    });
+  }
+
+  private settlePairingReady(ready: boolean): void {
+    for (const waiter of [...this.pairingReadyWaiters]) waiter(ready);
+  }
+
+  /**
    * Initialize Baileys socket and start WhatsApp connection.
    * On first run (no stored creds), displays QR code for pairing.
    * On subsequent runs, restores session from encrypted SQLite.
@@ -218,6 +338,20 @@ export class ConnectionManager {
       this.masterKey,
     );
     if (superseded()) return;
+
+    if (this.getMeta(PAIRING_PENDING_META_KEY)) {
+      if (state.creds?.me?.id && !state.creds?.account) {
+        // A pairing code was requested and never used. The saved login names the phone but
+        // WhatsApp never linked it; connecting with it would be refused. Start clean.
+        this.db.delete(authStateTable).run();
+        this.clearMeta(PAIRING_PENDING_META_KEY);
+        this.logger.info('Unused pairing code discarded');
+        return this.openSocket();
+      }
+      // Either the code was used (the login now carries the account WhatsApp signed) or
+      // nothing was written: nothing to discard
+      this.clearMeta(PAIRING_PENDING_META_KEY);
+    }
 
     this.linked = Boolean(state.creds?.me?.id);
     if (!this.linked && Date.now() > this.pairingUntil) {
@@ -283,6 +417,7 @@ export class ConnectionManager {
       this.status = 'pairing';
       this.reconnectAttempt = 0;
       this.lastQrRaw = qr;
+      this.settlePairingReady(true);
 
       try {
         // Generate QR for web page (data URL) and broadcast to WebSocket clients
@@ -367,6 +502,7 @@ export class ConnectionManager {
           ? 'clientOutdated'
           : ((DisconnectReason as Record<number, string>)[statusCode] ?? 'unknown');
       if (this.linked && this.downSince === null) this.downSince = new Date();
+      this.settlePairingReady(false);
 
       this.lastDisconnect = {
         reason: reasonName,
@@ -633,28 +769,44 @@ export class ConnectionManager {
 
   /** Remember the version that just connected, for after a restart. */
   private rememberVersion(version: WaVersion): void {
-    try {
-      const value = JSON.stringify(version);
-      this.db
-        .insert(sessionMeta)
-        .values({ key: VERSION_META_KEY, value })
-        .onConflictDoUpdate({ target: sessionMeta.key, set: { value } })
-        .run();
-    } catch (err) {
-      this.logger.debug({ err }, 'Could not save the WA Web version');
-    }
+    this.setMeta(VERSION_META_KEY, JSON.stringify(version));
   }
 
   private seedVersionFromDb(): void {
     try {
-      const row = this.db
-        .select()
-        .from(sessionMeta)
-        .where(eq(sessionMeta.key, VERSION_META_KEY))
-        .get();
-      if (row) seedLastGoodVersion(JSON.parse(row.value));
+      const saved = this.getMeta(VERSION_META_KEY);
+      if (saved) seedLastGoodVersion(JSON.parse(saved));
     } catch {
       // No saved version: the lookup has other sources
+    }
+  }
+
+  private getMeta(key: string): string | null {
+    try {
+      const row = this.db.select().from(sessionMeta).where(eq(sessionMeta.key, key)).get();
+      return row?.value ?? null;
+    } catch {
+      return null;
+    }
+  }
+
+  private setMeta(key: string, value: string): void {
+    try {
+      this.db
+        .insert(sessionMeta)
+        .values({ key, value })
+        .onConflictDoUpdate({ target: sessionMeta.key, set: { value } })
+        .run();
+    } catch (err) {
+      this.logger.debug({ err, key }, 'Could not save session metadata');
+    }
+  }
+
+  private clearMeta(key: string): void {
+    try {
+      this.db.delete(sessionMeta).where(eq(sessionMeta.key, key)).run();
+    } catch (err) {
+      this.logger.debug({ err, key }, 'Could not clear session metadata');
     }
   }
 
@@ -726,6 +878,7 @@ export class ConnectionManager {
   destroy(): void {
     this.destroyed = true;
     this.cleanupSocket();
+    this.settlePairingReady(false);
     this.logger.info('ConnectionManager destroyed');
   }
 }

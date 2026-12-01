@@ -1,6 +1,7 @@
 import { CheckCircle, Loader2, Smartphone } from 'lucide-react';
 import { useConnectionHealth } from '@/hooks/use-connection';
 import { QRDisplay } from '@/components/connection/QRDisplay';
+import { PairingCodeForm } from '@/components/connection/PairingCodeForm';
 import { Card, CardContent, CardDescription, CardHeader, CardTitle } from '@/components/ui/card';
 
 export function ConnectPage() {
@@ -68,6 +69,7 @@ export function ConnectPage() {
                   <span>Point your phone at this QR code</span>
                 </div>
               </div>
+              <PairingCodeForm />
             </div>
           )}
         </CardContent>

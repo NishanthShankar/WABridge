@@ -17,6 +17,13 @@ function fakeSocket(version: unknown) {
       removeAllListeners: (name: string) => listeners.delete(name),
     },
     end() {},
+    // Like Baileys: asking for a code writes the phone into the saved login, linked or not
+    requestPairingCode: async (phone: string) => {
+      h.codeRequests.push(phone);
+      if (h.codeFails) throw new Error('rate-overlimit');
+      h.db().run(sql`INSERT INTO auth_state (key, value, updated_at) VALUES ('creds', ${'pending-' + phone}, 1)`);
+      return 'ABCD1234';
+    },
     emit: (name: string, ...args: unknown[]) => (listeners.get(name) ?? []).forEach((fn) => fn(...args)),
   };
 }
@@ -24,6 +31,9 @@ function fakeSocket(version: unknown) {
 const h = vi.hoisted(() => ({
   sockets: [] as ReturnType<typeof fakeSocket>[],
   browsers: [] as unknown[],
+  codeRequests: [] as string[],
+  codeFails: false,
+  db: (() => null) as unknown as () => BetterSQLite3Database,
   waWeb: vi.fn(),
   repo: vi.fn(),
   down: vi.fn(),
@@ -49,11 +59,11 @@ vi.mock('@whiskeysockets/baileys', () => ({
 // Linked exactly when a login is saved: the real adapter reads creds.me from that row
 vi.mock('../auth-state.js', () => ({
   useSQLiteAuthState: async (db: BetterSQLite3Database) => {
-    const row = db.get<{ n: number }>(sql`SELECT COUNT(*) AS n FROM auth_state`);
-    return {
-      state: { creds: row.n > 0 ? { me: { id: '911234567890:1@s.whatsapp.net' } } : {} },
-      saveCreds: async () => {},
-    };
+    const row = db.get<{ value: string } | undefined>(sql`SELECT value FROM auth_state WHERE key = 'creds'`);
+    const me = { id: '911234567890:1@s.whatsapp.net' };
+    // A login WhatsApp has linked carries the account it signed; a requested code does not
+    const creds = !row ? {} : row.value.startsWith('pending-') ? { me } : { me, account: {} };
+    return { state: { creds }, saveCreds: async () => {} };
   },
 }));
 vi.mock('../../webhooks/connection-events.js', () => ({
@@ -103,6 +113,9 @@ beforeEach(() => {
   vi.useFakeTimers();
   resetWaVersionState();
   db = createTestDb();
+  h.db = () => db;
+  h.codeRequests.length = 0;
+  h.codeFails = false;
   h.sockets.length = 0;
   h.browsers.length = 0;
   for (const fn of [h.waWeb, h.repo, h.down, h.restored]) fn.mockReset();
@@ -371,6 +384,120 @@ describe('the browser a number is linked as', () => {
     );
     await cm.connect();
     expect(h.browsers[0]).toEqual(['MyBridge', 'Chrome', '22.0.0']);
+    cm.destroy();
+  });
+});
+
+describe('linking by pairing code', () => {
+  const pendingFlag = () =>
+    db.get<{ n: number }>(sql`SELECT COUNT(*) AS n FROM session_meta WHERE key = 'pairing_code_pending'`).n;
+  /** Ask for a code and let WhatsApp get ready (first QR) on the fresh connection. */
+  const ask = async (cm: ConnectionManager, phone: string) => {
+    const pending = cm.requestPairingCode(phone);
+    pending.catch(() => {});
+    await settle();
+    last().emit('connection.update', { qr: 'QR' });
+    await settle();
+    return pending;
+  };
+
+  it('asks WhatsApp on a fresh connection and returns the code', async () => {
+    const cm = manager();
+    await cm.connect();
+    const res = await ask(cm, '+91 98123-45678');
+    expect(res).toEqual({ code: 'ABCD1234', phone: '919812345678', validForSeconds: 150 });
+    expect(h.sockets).toHaveLength(2); // a new connection, so the code has its full lifetime
+    expect(h.codeRequests).toEqual(['919812345678']);
+    expect(pendingFlag()).toBe(1);
+    cm.destroy();
+  });
+
+  it('wakes a number that had stopped asking for QR codes', async () => {
+    const cm = manager();
+    await cm.connect();
+    await vi.advanceTimersByTimeAsync(11 * MIN);
+    close(408);
+    await settle();
+    expect(cm.getSocket()).toBeNull();
+    expect((await ask(cm, '919812345678')).code).toBe('ABCD1234');
+    cm.destroy();
+  });
+
+  it('the code is entered: the number is linked and the login kept', async () => {
+    const cm = manager();
+    await cm.connect();
+    await ask(cm, '919812345678');
+    db.run(sql`DELETE FROM auth_state`);
+    saveLogin('linked-by-code'); // WhatsApp linked it: the saved login now has the account
+    close(515);
+    await settle();
+    open();
+    expect(cm.getHealth()).toMatchObject({ status: 'connected', linked: true });
+    expect(savedLogin()).toBe('linked-by-code');
+    expect(pendingFlag()).toBe(0);
+    cm.destroy();
+  });
+
+  it('the code is never entered: the half-made login is discarded and the QR comes back', async () => {
+    const cm = manager();
+    await cm.connect();
+    await ask(cm, '919812345678');
+    expect(savedLogin()).toBe('pending-919812345678');
+    await vi.advanceTimersByTimeAsync(2.5 * MIN);
+    close(408); // WhatsApp closes an unlinked connection
+    await vi.advanceTimersByTimeAsync(5000);
+    expect(count('auth_state')).toBe(0);
+    expect(count('auth_state_archive')).toBe(0);
+    expect(pendingFlag()).toBe(0);
+    expect(cm.getHealth().linked).toBe(false);
+    expect(cm.getSocket()).toBe(last());
+    cm.destroy();
+  });
+
+  it('an unused code left over from before a restart is discarded on start', async () => {
+    db.run(sql`INSERT INTO auth_state (key, value, updated_at) VALUES ('creds', 'pending-919812345678', 1)`);
+    db.run(sql`INSERT INTO session_meta (key, value) VALUES ('pairing_code_pending', '1')`);
+    const cm = manager();
+    await cm.connect();
+    expect(count('auth_state')).toBe(0);
+    expect(cm.getHealth().linked).toBe(false);
+    cm.destroy();
+  });
+
+  it('refuses a bad number, a linked number, and a second request straight after the first', async () => {
+    const cm = manager();
+    await cm.connect();
+    for (const bad of ['', '12345', '09812345678', 'not a number', '9198123456789012345']) {
+      await expect(cm.requestPairingCode(bad)).rejects.toMatchObject({ code: 'invalid_phone' });
+    }
+    await ask(cm, '919812345678');
+    await expect(cm.requestPairingCode('919812345678')).rejects.toMatchObject({ code: 'too_soon' });
+    await vi.advanceTimersByTimeAsync(21_000);
+    expect((await ask(cm, '919812345678')).code).toBe('ABCD1234'); // the first, unused, is replaced
+    cm.destroy();
+
+    db.run(sql`DELETE FROM auth_state`);
+    saveLogin();
+    const linked = manager();
+    await linked.connect();
+    open();
+    await expect(linked.requestPairingCode('919812345678')).rejects.toMatchObject({ code: 'already_linked' });
+    expect(savedLogin()).toBe('login-1');
+    linked.destroy();
+  });
+
+  it('says so when WhatsApp is not answering or refuses the request', async () => {
+    const cm = manager();
+    await cm.connect();
+    const pending = cm.requestPairingCode('919812345678');
+    pending.catch(() => {});
+    await settle();
+    close(405); // refused before any QR
+    await expect(pending).rejects.toMatchObject({ code: 'not_ready' });
+
+    h.codeFails = true;
+    await vi.advanceTimersByTimeAsync(2 * MIN);
+    await expect(ask(cm, '919812345678')).rejects.toMatchObject({ code: 'failed' });
     cm.destroy();
   });
 });

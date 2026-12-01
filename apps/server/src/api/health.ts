@@ -47,6 +47,8 @@ export const FEATURES = [
   'group-participants', // GET /api/groups/:id/participants
   'group-create', // POST /api/groups, POST /api/groups/:id/participants, GET /api/groups/:id/invite
   'group-settings', // GET/PATCH /api/groups/:id/settings, settings on POST /api/groups
+  'connection-events', // connection.down / connection.restored webhooks; downSince and linked in health
+  'pairing-code', // POST /api/pairing-code: link a number by code instead of QR
 ];
 
 /** Feature names added by extensions (extensions.ts). */

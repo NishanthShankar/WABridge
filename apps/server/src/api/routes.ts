@@ -11,6 +11,7 @@ import { getContext } from '../context.js';
 import { privateMiddleware } from './private.js';
 import { createStandbyRouter } from '../webhooks/standby.router.js';
 import { createHealthRouter } from './health.js';
+import { createPairingCodeRouter } from './pairing-code.js';
 import { renderStatusPage } from '../web/status-page.js';
 import { createContactsRouter } from '../contacts/contacts.router.js';
 import { createLabelsRouter } from '../labels/labels.router.js';
@@ -136,6 +137,9 @@ export function createApp(
 
   // Health API
   app.route('/api', createHealthRouter());
+
+  // Link a number by code instead of QR
+  app.route('/api/pairing-code', createPairingCodeRouter());
 
   // Contact tags: the bridge's own tags on contacts (not WhatsApp's chat labels: those are
   // /api/lists). /api/labels is the old name, kept working and marked deprecated.

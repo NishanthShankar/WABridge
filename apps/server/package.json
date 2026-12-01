@@ -12,6 +12,7 @@
     "./db/private": "./src/db/private.ts",
     "./api/private": "./src/api/private.ts",
     "./bridge/socket": "./src/bridge/socket.ts",
+    "./api/pairing-code": "./src/api/pairing-code.ts",
     "./bridge/types": "./src/bridge/types.ts",
     "./rate-limit/rate-limiter": "./src/rate-limit/rate-limiter.ts",
     "./crypto/vault": "./src/crypto/vault.ts",
