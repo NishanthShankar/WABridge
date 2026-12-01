@@ -144,7 +144,8 @@ function setup() {
             participant: WRITER,
           },
           pushName: 'Profile Name',
-          messageTimestamp: 1_795_000_000,
+          // Now, not a fixed date: the recent-message cache drops anything older than 72 h
+          messageTimestamp: Math.floor(Date.now() / 1000),
           ...(message ? { message } : {}),
           ...(opts.stub ? { messageStubType: opts.stub } : {}),
         },
