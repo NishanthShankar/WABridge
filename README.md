@@ -131,7 +131,7 @@ log_level: info
 # api_key: "..."
 
 whatsapp:
-  browser_name: openWA
+  # browser_name: MyBridge   # linked device name; unset = standard browser (Chrome on Mac OS)
   mark_online: false
 
 rate_limit:

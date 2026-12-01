@@ -9,7 +9,9 @@ log_level: info
 # WARNING: If you set this manually, do not lose it or you will lose your WhatsApp session
 
 whatsapp:
-  browser_name: openWA
+  # The linked device's name on the phone. Unset: a standard browser (Chrome on Mac OS).
+  # Read when a number is paired; it does not rename a number that is already linked.
+  # browser_name: MyBridge
   mark_online: false
   # An unlinked number shows QR codes only this long after somebody asks to pair it
   pairing_window_minutes: 10

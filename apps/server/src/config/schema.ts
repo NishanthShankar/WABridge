@@ -8,7 +8,10 @@ export const configSchema = z.object({
   log_level: z.enum(['debug', 'info', 'warn', 'error']).default('info'),
   whatsapp: z
     .object({
-      browser_name: z.string().default('openWA'),
+      // The linked device's name on the phone. Leave unset for a standard browser identity
+      // (Chrome on Mac OS, the Baileys default). Read when a number is paired; changing it
+      // does not rename a number that is already linked.
+      browser_name: z.string().min(1).optional(),
       mark_online: z.boolean().default(false),
       // An unlinked number shows QR codes only this long after somebody asks to pair it
       pairing_window_minutes: z.number().min(1).default(10),

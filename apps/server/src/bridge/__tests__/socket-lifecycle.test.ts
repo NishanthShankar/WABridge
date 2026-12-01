@@ -32,6 +32,7 @@ vi.mock('@whiskeysockets/baileys', () => ({
     return s;
   },
   DisconnectReason: { loggedOut: 401 },
+  Browsers: { macOS: (browser: string) => ['Mac OS', browser, '14.4.1'] },
   // Held open until the test releases it: this is the window destroy() can land in.
   fetchLatestWaWebVersion: () =>
     new Promise((resolve) =>

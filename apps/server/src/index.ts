@@ -200,7 +200,6 @@ function resolveEncryptionKey(
           `encryption_key: "${newKey}"`,
           '',
           'whatsapp:',
-          '  browser_name: openWA',
           '  mark_online: false',
           '',
           'reconnect:',

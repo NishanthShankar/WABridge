@@ -23,6 +23,7 @@ function fakeSocket(version: unknown) {
 
 const h = vi.hoisted(() => ({
   sockets: [] as ReturnType<typeof fakeSocket>[],
+  browsers: [] as unknown[],
   waWeb: vi.fn(),
   repo: vi.fn(),
   down: vi.fn(),
@@ -30,11 +31,13 @@ const h = vi.hoisted(() => ({
 }));
 
 vi.mock('@whiskeysockets/baileys', () => ({
-  default: (opts: { version: unknown }) => {
+  default: (opts: { version: unknown; browser: unknown }) => {
     const s = fakeSocket(opts.version);
+    h.browsers.push(opts.browser);
     h.sockets.push(s);
     return s;
   },
+  Browsers: { macOS: (browser: string) => ['Mac OS', browser, '14.4.1'] },
   // A TypeScript enum: names to codes and codes back to names
   DisconnectReason: {
     loggedOut: 401, forbidden: 403, connectionReplaced: 440, restartRequired: 515, timedOut: 408,
@@ -101,6 +104,7 @@ beforeEach(() => {
   resetWaVersionState();
   db = createTestDb();
   h.sockets.length = 0;
+  h.browsers.length = 0;
   for (const fn of [h.waWeb, h.repo, h.down, h.restored]) fn.mockReset();
   h.waWeb.mockResolvedValue({ version: [2, 3000, 900], isLatest: true });
   h.repo.mockResolvedValue({ version: [2, 3000, 950], isLatest: true });
@@ -345,6 +349,28 @@ describe('an unlinked number', () => {
     cm.requestPairing();
     await settle();
     expect(h.sockets).toHaveLength(1);
+    cm.destroy();
+  });
+});
+
+describe('the browser a number is linked as', () => {
+  it('is a standard one by default', async () => {
+    const cm = manager();
+    await cm.connect();
+    expect(h.browsers[0]).toEqual(['Mac OS', 'Chrome', '14.4.1']);
+    cm.destroy();
+  });
+
+  it('carries a configured name instead', async () => {
+    const cm = new ConnectionManager(
+      db,
+      configSchema.parse({ whatsapp: { browser_name: 'MyBridge' } }),
+      () => {},
+      pino({ level: 'silent' }),
+      'k'.repeat(32),
+    );
+    await cm.connect();
+    expect(h.browsers[0]).toEqual(['MyBridge', 'Chrome', '22.0.0']);
     cm.destroy();
   });
 });

@@ -1,4 +1,5 @@
 import makeWASocket, {
+  Browsers,
   DisconnectReason,
   type ConnectionState,
 } from '@whiskeysockets/baileys';
@@ -241,7 +242,10 @@ export class ConnectionManager {
       }).child({ class: 'baileys' }),
       version,
       // NOTE: printQRInTerminal is deprecated in Baileys v7 -- we handle QR display ourselves
-      browser: [this.config.whatsapp.browser_name, 'Chrome', '22.0.0'],
+      // What the phone lists under Linked devices. Standard unless a name is configured.
+      browser: this.config.whatsapp.browser_name
+        ? [this.config.whatsapp.browser_name, 'Chrome', '22.0.0']
+        : Browsers.macOS('Chrome'),
       markOnlineOnConnect: this.config.whatsapp.mark_online,
       // Media sent from a client's URL (mediaUrl, stickers, Status) is downloaded through a
       // connection that refuses private addresses (see net/safe-fetch.ts).
