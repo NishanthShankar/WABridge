@@ -142,7 +142,7 @@ rate_limit:
 scheduling:
   default_send_hour: 9        # Default hour for recurring messages (IST, 24h)
   birthday_message: 'Happy Birthday {{name}}! Wishing you a wonderful day.'
-  retention_days: 90           # Auto-delete sent messages after N days (0 = keep forever)
+  retention_days: 90           # Delete finished messages (sent, delivered, failed, cancelled) N days after they finish (0 = keep forever)
 
 valkey:
   host: localhost

@@ -8,6 +8,7 @@ import {
   recurringRules,
   scheduledMessages,
 } from '../db/schema.js';
+import { deleteOldMessages } from '../scheduling/history-cleanup.js';
 import { buildMessagePayload } from './message-payload.js';
 import { sendStored } from './send-stored.js';
 import { errorMessage } from '../net/safe-fetch.js';
@@ -62,6 +63,8 @@ export function createMessageWorker(
   config: AppConfig,
   resolveContext: (jobData: Record<string, unknown>) => AppContext | null,
   logger: Logger = pino({ level: 'silent' }),
+  /** Every account, for jobs that are about all of them (cleanup). Absent: resolveContext({}) */
+  allContexts?: () => AppContext[],
 ): Worker {
   // Build worker connection directly -- must have maxRetriesPerRequest: null
   const connection = {
@@ -95,10 +98,26 @@ export function createMessageWorker(
           job.data.recurringRuleId as string,
         );
       } else if (job.name === 'cleanup') {
-        const ctx = resolveContext(job.data as Record<string, unknown>);
-        if (ctx) {
-          processCleanupJob(ctx, config);
+        // The daily job names no account: it is for every one of them
+        const data = job.data as Record<string, unknown>;
+        const targets = data.tenantId
+          ? [resolveContext(data)]
+          : (allContexts?.() ?? [resolveContext(data)]);
+        let deleted = 0;
+        let accounts = 0;
+        for (const ctx of targets) {
+          if (!ctx) continue;
+          accounts++;
+          try {
+            deleted += processCleanupJob(ctx, config);
+          } catch (err) {
+            logger.error(
+              { tenant: ctx.tenantId, err: (err as Error).name },
+              'Message history cleanup failed for an account',
+            );
+          }
         }
+        logger.info({ accounts, deleted }, 'Message history cleanup done');
       }
     },
     {
@@ -443,21 +462,9 @@ async function processRecurringSendJob(
 }
 
 /**
- * Process a 'cleanup' job: delete old messages past retention period.
+ * Process a 'cleanup' job for one account: delete finished messages past the retention period
+ * (scheduling.retention_days). See scheduling/history-cleanup.ts.
  */
-function processCleanupJob(ctx: AppContext, config: AppConfig): void {
-  const retentionDays = config.scheduling.retention_days;
-  if (retentionDays === 0) return;
-
-  const cutoff = new Date(Date.now() - retentionDays * 86400000);
-
-  ctx.db
-    .delete(scheduledMessages)
-    .where(
-      and(
-        sql`${scheduledMessages.sentAt} < ${cutoff}`,
-        inArray(scheduledMessages.status, ['sent', 'delivered', 'failed']),
-      ),
-    )
-    .run();
+function processCleanupJob(ctx: AppContext, config: AppConfig): number {
+  return deleteOldMessages(ctx.db, config.scheduling.retention_days);
 }

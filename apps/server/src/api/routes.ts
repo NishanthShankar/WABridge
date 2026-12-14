@@ -1,3 +1,4 @@
+import { createForgetRouter } from '../privacy/forget.router.js';
 import { existsSync } from 'node:fs';
 import { resolve } from 'node:path';
 import { Hono } from 'hono';
@@ -185,6 +186,8 @@ export function createApp(
   app.route('/api/status', createStatusRouter());
   app.route('/api/channels', createChannelsRouter());
   app.route('/api/events', createEventsRouter());
+  // Forget a person or a group chat on request (privacy/forget.ts)
+  app.route('/api/forget', createForgetRouter(messageQueue));
 
   // The whole API reference as markdown (with extension docs), for agents
   app.route('/api/docs', createDocsRouter(extensions));

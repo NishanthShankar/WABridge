@@ -15,6 +15,7 @@ import {
   type PrivatePollFields,
   registerPrivatePollFields,
 } from './polls/private-poll.js';
+import { type ForgetHook, registerForgetHook } from './privacy/forget-hooks.js';
 import {
   type IncomingHook,
   registerIncomingHook,
@@ -90,6 +91,11 @@ export interface Extension {
    * See polls/private-poll.ts.
    */
   privatePollFields?: PrivatePollFields;
+  /**
+   * Remove what the extension keeps about one person or one group chat, for
+   * POST /api/forget/phone and /api/forget/group. See privacy/forget-hooks.ts.
+   */
+  forget?: ForgetHook;
 }
 
 /**
@@ -104,6 +110,7 @@ export function installExtension(ext: Extension): void {
   if (ext.groupCreate) registerGroupCreateHook(ext.groupCreate);
   if (ext.groupCap) registerGroupCapRule(ext.groupCap);
   if (ext.privatePollFields) registerPrivatePollFields(ext.privatePollFields);
+  if (ext.forget) registerForgetHook(ext.name, ext.forget);
 }
 
 export type ExtensionFactory = (params: {

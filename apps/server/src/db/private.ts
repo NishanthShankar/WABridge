@@ -120,6 +120,15 @@ export function isPrivateDb(db: Database): boolean {
   return diskByPrivate.has(db);
 }
 
+/**
+ * Whether this table, in this database, holds rows of its own: always on disk; in a private
+ * database only when the table is shadowed there (the others are the disk's, read-only).
+ */
+export function holdsOwnRows(db: Database, table: string): boolean {
+  if (!isPrivateDb(db)) return true;
+  return byDisk.get(diskDbOf(db))?.shadowed.has(table) ?? false;
+}
+
 /** The on-disk database behind a private one (or the database itself). For reads only. */
 export function diskDbOf(db: Database): Database {
   return diskByPrivate.get(db) ?? db;

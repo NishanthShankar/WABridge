@@ -5,12 +5,14 @@ import makeWASocket, {
 } from '@whiskeysockets/baileys';
 import { Boom } from '@hapi/boom';
 import QRCode from 'qrcode';
-import pino, { type Logger } from 'pino';
+import type { Logger } from 'pino';
+import { createScrubbedLogger } from '../logging/scrub.js';
 import { eq, sql } from 'drizzle-orm';
 import type { BetterSQLite3Database } from 'drizzle-orm/better-sqlite3';
 
 import type { AppConfig } from '../config/schema.js';
 import { useSQLiteAuthState } from './auth-state.js';
+import { type SignalKeyAccess, createSignalKeyAccess } from './signal-keys.js';
 import {
   authState as authStateTable,
   authStateArchive,
@@ -370,7 +372,7 @@ export class ConnectionManager {
       auth: state,
       // The WhatsApp library's own log. Fixed at info, whatever log_level says: at debug and
       // trace it prints decrypted message content, which must never reach a log.
-      logger: pino({
+      logger: createScrubbedLogger({
         level: 'info',
         timestamp: () => `,"time":"${new Date().toJSON()}"`,
       }).child({ class: 'baileys' }),
@@ -846,6 +848,11 @@ export class ConnectionManager {
    * Get the underlying Baileys socket for sending messages.
    * Returns null if not connected.
    */
+  /** What this account's login keeps about people and groups, to forget them on request. */
+  signalKeys(): SignalKeyAccess {
+    return createSignalKeyAccess(this.db, this.masterKey, () => this.sock);
+  }
+
   getSocket(): ReturnType<typeof makeWASocket> | null {
     return this.sock;
   }

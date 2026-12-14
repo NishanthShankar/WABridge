@@ -134,3 +134,35 @@ export function lastMessageIn(
   }
   return best?.msg ?? null;
 }
+
+/**
+ * Drop every held message in these chats, or written by these people in any chat (a group).
+ * jids: bare JIDs (no device). Returns how many were dropped.
+ */
+export function forgetRecentMessages(sock: object, jids: string[]): number {
+  const store = stores.get(sock);
+  if (!store || jids.length === 0) return 0;
+  const wanted = new Set(jids);
+  const bareOf = (jid: string | null | undefined) => {
+    if (!jid) return null;
+    const [user, server] = jid.split('@');
+    return `${user.split(':')[0]}@${server}`;
+  };
+  let dropped = 0;
+  for (const [k, { msg }] of store) {
+    const key = msg.key as {
+      remoteJid?: string | null;
+      remoteJidAlt?: string | null;
+      participant?: string | null;
+      participantAlt?: string | null;
+    };
+    const hit = [key.remoteJid, key.remoteJidAlt, key.participant, key.participantAlt]
+      .map(bareOf)
+      .some((j) => !!j && wanted.has(j));
+    if (hit) {
+      store.delete(k);
+      dropped++;
+    }
+  }
+  return dropped;
+}

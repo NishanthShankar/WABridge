@@ -1,6 +1,7 @@
 import { resolve } from 'node:path';
 import { existsSync, readFileSync, writeFileSync, mkdirSync } from 'node:fs';
-import pino from 'pino';
+import type pino from 'pino';
+import { createScrubbedLogger, installConsoleGuard } from './logging/scrub.js';
 import { serve } from '@hono/node-server';
 
 import { loadConfig, resolveConfigPath } from './config/loader.js';
@@ -33,7 +34,9 @@ async function main(): Promise<void> {
   const config = loadConfig(configPath ?? './config.yaml');
 
   // 2. Initialize logger
-  const logger = pino({
+  // Every line scrubbed of numbers, names, text and keys (logging/scrub.ts), console included
+  installConsoleGuard();
+  const logger = createScrubbedLogger({
     level: config.log_level,
     transport:
       process.env.NODE_ENV !== 'production'
@@ -89,6 +92,7 @@ async function main(): Promise<void> {
     config,
     (jobData) => plugin.resolveJobContext(jobData),
     logger.child({ module: 'worker' }),
+    plugin.allJobContexts ? () => plugin.allJobContexts?.() ?? [] : undefined,
   );
   logger.info('BullMQ message worker started');
 

@@ -66,6 +66,11 @@ export interface ServerPlugin {
    * Returns null if the context can't be resolved (e.g., tenant deleted).
    */
   resolveJobContext(jobData: Record<string, unknown>): AppContext | null;
+  /**
+   * Every account this server runs (each tenant, each user of a multiuser tenant), for jobs
+   * that are about all of them, like the daily message history cleanup.
+   */
+  allJobContexts?(): AppContext[];
 
   /**
    * Start the plugin (connect WhatsApp, set up listeners).

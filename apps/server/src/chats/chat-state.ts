@@ -299,3 +299,31 @@ export function setupChatStateListener(
 export function chatJidFrom(input: string): string | null {
   return toJid(input);
 }
+
+/**
+ * Forget what is held about these chats or people: presence, last read, presence
+ * subscriptions, and read receipts already reported. jids: bare JIDs. Returns entries dropped.
+ */
+export function forgetChatState(sock: object, jids: string[]): number {
+  const s = states.get(sock);
+  if (!s || jids.length === 0) return 0;
+  const wanted = new Set(jids.map(bare));
+  let dropped = 0;
+  for (const map of [s.presence, s.lastRead, s.subscribedAt] as Map<string, unknown>[]) {
+    for (const k of [...map.keys()]) {
+      if (wanted.has(bare(k))) {
+        map.delete(k);
+        dropped++;
+      }
+    }
+  }
+  for (const k of [...s.seenReads]) {
+    // "messageId|reader|status"
+    const reader = k.split('|')[1];
+    if (reader && wanted.has(reader)) {
+      s.seenReads.delete(k);
+      dropped++;
+    }
+  }
+  return dropped;
+}

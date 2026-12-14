@@ -1,3 +1,4 @@
+import type { SignalKeyAccess } from './bridge/signal-keys.js';
 import type { Context } from 'hono';
 import type makeWASocket from '@whiskeysockets/baileys';
 import type { createDatabase } from './db/client.js';
@@ -27,6 +28,8 @@ export interface AppContext {
   /** Link by code instead of QR (POST /api/pairing-code). Absent: not offered. */
   requestPairingCode?: (phone: string) => Promise<PairingCode>;
   tenantId: string; // empty string in single-tenant
+  /** What this account's WhatsApp login keeps about people and groups (privacy/forget). */
+  signalKeys?: SignalKeyAccess;
   /**
    * Set on a request the client marked private: db is then the account's private database
    * (memory only, cannot write to disk; see db/private.ts) and broadcast does nothing.

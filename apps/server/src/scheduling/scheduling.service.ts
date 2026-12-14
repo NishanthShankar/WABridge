@@ -10,6 +10,7 @@ import type { SendOptions } from '../scheduler/message-payload.js';
 import { adoptRow, isPrivateDb } from '../db/private.js';
 import { noStoreRuleFor } from '../messages/no-store.js';
 import { toJid } from '../webhooks/jid.js';
+import { deleteOldMessages } from './history-cleanup.js';
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -953,26 +954,12 @@ export function createSchedulingService(db: Database, queue: Queue, config?: App
     /**
      * Clean up old message history based on retention period.
      * Deletes messages older than retention_days that are in terminal states.
-     * Does NOT delete 'pending' or 'cancelled' messages.
+     * Pending messages are kept; see scheduling/history-cleanup.ts.
      *
      * @returns Number of deleted messages
      */
     cleanupMessageHistory(): number {
-      if (retentionDays === 0) return 0; // Cleanup disabled
-
-      const cutoff = new Date(Date.now() - retentionDays * 86400000);
-
-      const result = db
-        .delete(scheduledMessages)
-        .where(
-          and(
-            sql`${scheduledMessages.sentAt} < ${cutoff}`,
-            inArray(scheduledMessages.status, ['sent', 'delivered', 'failed']),
-          ),
-        )
-        .run();
-
-      return result.changes;
+      return deleteOldMessages(db, retentionDays);
     },
   };
 }

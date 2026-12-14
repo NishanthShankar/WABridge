@@ -42,7 +42,11 @@
     "./templates/renderer": "./src/templates/renderer.ts",
     "./templates/templates.service": "./src/templates/templates.service.ts",
     "./db/schema": "./src/db/schema.ts",
-    "./extensions": "./src/extensions.ts"
+    "./extensions": "./src/extensions.ts",
+    "./privacy/forget-hooks": "./src/privacy/forget-hooks.ts",
+    "./privacy/forget": "./src/privacy/forget.ts",
+    "./privacy/forget.router": "./src/privacy/forget.router.ts",
+    "./logging/scrub": "./src/logging/scrub.ts"
   },
   "scripts": {
     "build": "tsc",

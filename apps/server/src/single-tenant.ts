@@ -73,6 +73,7 @@ export async function createSingleTenantPlugin(params: {
     getSocket: () => connectionManager.getSocket(),
     getHealth: () => connectionManager.getHealth(),
     requestPairingCode: (phone) => connectionManager.requestPairingCode(phone),
+    signalKeys: connectionManager.signalKeys(),
     tenantId: '',
   };
 
@@ -109,6 +110,10 @@ export async function createSingleTenantPlugin(params: {
     // Worker context: always the singleton
     resolveJobContext(_jobData: Record<string, unknown>) {
       return singletonContext;
+    },
+
+    allJobContexts() {
+      return [singletonContext];
     },
 
     // Start: connect WhatsApp + delivery listener

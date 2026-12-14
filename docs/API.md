@@ -1863,6 +1863,73 @@ Remove the group picture. Response: `{ "id", "removed": true }`.
 
 `/api/health` lists `group-create`, `group-settings`, `group-info` and `group-membership` when these exist.
 
+## Forgetting a person
+
+Remove everything this account keeps about one person, or about one group chat, on request.
+Both calls take the account's API key like every other call, act on that account only, and
+never log who was forgotten. Asking again answers with zeros.
+
+### POST /api/forget/phone
+
+One phone number. Never a list, a pattern or a JID.
+
+```json
+{ "phone": "919812345678" }
+```
+
+Removed, for the phone and every LID the account has seen for it:
+
+| Kind | What |
+| --- | --- |
+| `contacts`, `contactLabels` | Their contact and its tags |
+| `scheduledMessages`, `recurringRules`, `queueJobs` | Messages and rules for them, sent or not, and their jobs in the queue |
+| `chatActivity`, `chatLists` | When they last wrote; their chat in chat lists |
+| `polls`, `pollVotes`, `events`, `eventResponses` | Polls and event cards sent to them with every answer, and their own votes and answers in any chat |
+| `webhooks` | Webhooks set to watch only their number |
+| `recentMessages`, `chatState`, `heldVotes` | In memory: their recent messages (in groups too), presence and read state, private votes waiting to be picked up |
+| `signalKeys`, `archivedSignalKeys`, `keyRecipients` | Their WhatsApp keys in the login (sessions, devices, LID mapping, their group and Status keys) and in the copies of dropped logins; their entries in "who has our group key" lists. WhatsApp rebuilds what it needs if they write again |
+
+Extensions add their own counts under `extensions`, by package name (contact-check: Status
+posts, evidence, profile name).
+
+```json
+{
+  "phone": "919812345678",
+  "removed": { "contacts": 1, "scheduledMessages": 3, "signalKeys": 7, "...": 0 },
+  "extensions": { "@openwa/contact-check": { "statusPosts": 1, "saveEvents": 2, "profileNames": 1 } },
+  "total": 15,
+  "busyJobs": 0
+}
+```
+
+- `busyJobs`: queue jobs being sent at that very moment, which could not be removed. Ask again a little later.
+- `400 invalid_phone`: not one phone number. `400 own_number`: the account's own number.
+- A sealed 1:1 chat with them keeps its seal: removing it here would deliver their next messages readable. Remove it the usual way (`DELETE /api/chats/:id/sealed`).
+
+### POST /api/forget/group
+
+One group, by id, after this account has left it (`POST /api/groups/:id/leave`).
+
+```json
+{ "groupId": "120363000000000000@g.us" }
+```
+
+Removes the group's row, messages scheduled to it (and their queue jobs), its last-wrote time,
+its place in chat lists, polls and event cards sent to it with their answers, what is held in
+memory about it, its group keys (live and archived), and through extensions its seal with
+everything waiting in its outbox and its media files. Same answer shape, with `groupId`.
+
+- `409 still_member`: the account is still in the group. Leave it first.
+- `503 not_connected` / `503 check_failed`: the bridge could not check that the group was left. Try again.
+
+### What the calls cannot reach
+
+- **Logs.** Since this release no log line carries a phone number, LID, name, message text or key. Older lines go when the logs are rotated: nothing in them is older than 7 days.
+- **Copies of the database** made by hand before changes: deleted after 7 days.
+- **Sent messages** for other people: kept `scheduling.retention_days` (default 90) after they finish, then deleted every night at 3 AM.
+- **WhatsApp itself**: what is on WhatsApp's servers and on the person's own phone.
+- **In memory for a short while**: group member lists (5 minutes), who a Status went to (24 hours), send-rate counters (minutes). All gone on restart.
+
 ## Profile
 
 How this account appears to everyone it writes to. **Everything here is public**: every chat and customer sees it.

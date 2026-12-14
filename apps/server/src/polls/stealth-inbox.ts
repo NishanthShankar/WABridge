@@ -103,3 +103,23 @@ export function pendingVotes(owner: object, pollId?: string): Payload[] {
   }
   return out;
 }
+
+/**
+ * Drop held votes that match (without running their onAck or onExpire: what they were about
+ * is being forgotten). Returns how many were dropped.
+ */
+export function forgetHeldVotes(
+  owner: object,
+  matches: (payload: Payload) => boolean,
+): number {
+  const box = inboxes.get(owner);
+  if (!box) return 0;
+  let dropped = 0;
+  for (const [id, held] of [...box]) {
+    if (!matches(held.payload)) continue;
+    clearTimeout(held.timer);
+    box.delete(id);
+    dropped++;
+  }
+  return dropped;
+}
