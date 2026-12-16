@@ -487,6 +487,9 @@ async function handleMessage(
   };
   if (media) payload.media = media;
   if (location) payload.location = location;
+  // A poll made in the chat: its question and choices, so a receiver can pass it on (Zelfred's Relay).
+  const poll = extractPoll(content);
+  if (poll) payload.poll = poll;
 
   // A receiver may answer with reply actions: see applyReplyActions.
   for (const hook of hooks) {
@@ -571,6 +574,29 @@ async function downloadMedia(content: proto.IMessage, logger: Logger) {
  * Extract location details from a locationMessage or liveLocationMessage.
  * Returns null if the message doesn't carry a location.
  */
+/**
+ * A poll someone made in the chat: its question, its choices, and whether several may be picked. Only what the poll
+ * shows everyone in the chat; never a vote. WhatsApp's selectableOptionsCount is 0 for "several allowed", 1 for one.
+ */
+export function extractPoll(
+  message: proto.IMessage,
+): { question: string; options: string[]; multiple: boolean } | null {
+  const poll =
+    message.pollCreationMessageV3 ??
+    message.pollCreationMessageV2 ??
+    message.pollCreationMessage;
+  if (!poll?.name) return null;
+  const options = (poll.options ?? [])
+    .map((o) => o.optionName ?? '')
+    .filter((o) => o.length > 0);
+  if (options.length === 0) return null;
+  return {
+    question: poll.name,
+    options,
+    multiple: (poll.selectableOptionsCount ?? 0) !== 1,
+  };
+}
+
 export function extractLocation(
   message: proto.IMessage,
 ): Record<string, unknown> | null {

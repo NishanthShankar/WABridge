@@ -364,6 +364,26 @@ describe('a private queued message (POST /api/messages)', () => {
     expect(t.db.select().from(contacts).all()).toHaveLength(1);
   });
 
+  it('can be cancelled by a private request, and then is never sent', async () => {
+    const t = setup();
+    const res = await t.call(
+      'POST',
+      '/api/messages',
+      { phone: PHONE, content: SECRET_TEXT },
+      { 'X-Private': 'true' },
+    );
+    const id = res.body.id as string;
+    // A request that isn't private can't see it, so can't cancel it either
+    expect((await t.call('PATCH', `/api/messages/${id}/cancel`)).status).toBe(404);
+    const cancelled = await t.call('PATCH', `/api/messages/${id}/cancel`, undefined, { 'X-Private': 'true' });
+    expect(cancelled.status).toBe(200);
+    expect(cancelled.body).toMatchObject({ id, status: 'cancelled' });
+    await t.runJob(t.jobs[0]);
+    expect(t.sent).toEqual([]);
+    await tick();
+    expect(hooks).toEqual([]);
+  });
+
   it('after a restart there is nothing left to send', async () => {
     const t = setup();
     await t.call(
