@@ -25,6 +25,11 @@ type Database = BetterSQLite3Database<Record<string, unknown>>;
  * dropping them loses nothing that is needed.
  */
 export interface SignalKeyAccess {
+  /**
+   * This account's own phone number and LID (digits only), from the live login and from every
+   * kept copy of a dropped one: a copy can be put back, so its own keys must never be forgotten.
+   */
+  ownIds(): string[];
   /** The person's LIDs (digits only) this login has seen, from the live login and the copies. */
   lidsOf(phone: string): string[];
   /** Drop what the login keeps about this person. */
@@ -51,16 +56,44 @@ const PERSON_KEY_KINDS = [
   'sender-key-',
 ];
 
-/** The digits of a phone number or LID appear in the key as a whole number, not inside another. */
-function namesAny(key: string, tokens: string[]): boolean {
-  return tokens.some((t) => new RegExp(`(?<![0-9])${t}(?![0-9])`).test(key));
+/**
+ * The person a key is about, as the digits of their phone number or LID, read from the part
+ * of the key that names them and nowhere else: an old-style group id holds its creator's
+ * phone number ("919812345678-1600000000@g.us"), so matching the number anywhere in
+ * sender-key-<group>::<member>::<device> would take every member's key for that group, ours
+ * included. null for keys that are not about one person.
+ */
+export function personOfKey(key: string): string | null {
+  if (key.startsWith('sender-key-memory-')) return null;
+  const lead = (rest: string) => /^\d+/.exec(rest)?.[0] ?? null;
+  if (key.startsWith('sender-key-')) {
+    const parts = key.slice('sender-key-'.length).split('::');
+    return parts.length === 3 ? lead(parts[1]) : null;
+  }
+  if (key.startsWith('lid-mapping-')) {
+    const m = /^(\d+)(_reverse)?$/.exec(key.slice('lid-mapping-'.length));
+    return m ? m[1] : null;
+  }
+  if (key.startsWith('device-list-')) {
+    const m = /^(\d+)$/.exec(key.slice('device-list-'.length));
+    return m ? m[1] : null;
+  }
+  // session-<user>[_<domain>].<device>
+  if (key.startsWith('session-')) {
+    const m = /^(\d+)(_\d+)?\.\d+$/.exec(key.slice('session-'.length));
+    return m ? m[1] : null;
+  }
+  // tctoken-<user>@<server>
+  if (key.startsWith('tctoken-')) {
+    const m = /^(\d+)(:\d+)?@[a-z.]+$/.exec(key.slice('tctoken-'.length));
+    return m ? m[1] : null;
+  }
+  return null;
 }
 
 function isPersonKey(key: string, tokens: string[]): boolean {
-  if (key.startsWith('sender-key-memory-')) return false;
-  return (
-    PERSON_KEY_KINDS.some((k) => key.startsWith(k)) && namesAny(key, tokens)
-  );
+  const who = personOfKey(key);
+  return who !== null && tokens.includes(who);
 }
 
 /** The user part of a JID: "919812345678:3@s.whatsapp.net" -> "919812345678" */
@@ -152,6 +185,25 @@ export function createSignalKeyAccess(
   };
 
   return {
+    ownIds() {
+      const ids = new Set<string>();
+      for (const table of [authState, authStateArchive] as Table[]) {
+        for (const row of rowsLike(table, ['creds'])) {
+          if (row.key !== 'creds') continue;
+          try {
+            const me = (
+              read(row.value) as { me?: { id?: string; lid?: string } }
+            )?.me;
+            for (const jid of [me?.id, me?.lid])
+              if (jid && /^\d+$/.test(userOf(jid))) ids.add(userOf(jid));
+          } catch {
+            // unreadable: nothing learned
+          }
+        }
+      }
+      return [...ids];
+    },
+
     lidsOf(phone) {
       const lids = new Set<string>();
       for (const table of [authState, authStateArchive] as Table[]) {

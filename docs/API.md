@@ -1903,7 +1903,7 @@ posts, evidence, profile name).
 ```
 
 - `busyJobs`: queue jobs being sent at that very moment, which could not be removed. Ask again a little later.
-- `400 invalid_phone`: not one phone number. `400 own_number`: the account's own number.
+- `400 invalid_phone`: not one phone number. `400 own_number`: the account's own number, as the live login or any kept earlier login knows it.
 - A sealed 1:1 chat with them keeps its seal: removing it here would deliver their next messages readable. Remove it the usual way (`DELETE /api/chats/:id/sealed`).
 
 ### POST /api/forget/group
@@ -1919,8 +1919,8 @@ its place in chat lists, polls and event cards sent to it with their answers, wh
 memory about it, its group keys (live and archived), and through extensions its seal with
 everything waiting in its outbox and its media files. Same answer shape, with `groupId`.
 
-- `409 still_member`: the account is still in the group. Leave it first.
-- `503 not_connected` / `503 check_failed`: the bridge could not check that the group was left. Try again.
+- `409 still_member`: the account, or another number of the same multiuser tenant, is still in the group. Leave it there first.
+- `503 not_connected` / `503 check_failed`: the bridge could not check that the group was left, on this number or on another number of the tenant (for example, one that is offline). Try again when they are all connected.
 
 ### What the calls cannot reach
 

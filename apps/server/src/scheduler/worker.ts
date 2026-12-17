@@ -14,6 +14,7 @@ import { sendStored } from './send-stored.js';
 import { errorMessage } from '../net/safe-fetch.js';
 import pino, { type Logger } from 'pino';
 import { privateContext } from '../db/private.js';
+import { wasForgotten } from '../privacy/forgotten-ids.js';
 import { privatePollFields } from '../polls/private-poll.js';
 import { getPoll } from '../polls/polls.js';
 import {
@@ -198,7 +199,8 @@ export async function processSendJob(
   if (!msg) {
     // A private message that is no longer in memory: the server restarted since it was
     // queued. It cannot be sent; tell the client which one, so it can send it again.
-    if (ctx.private) notifyLostMessage(db, logger, scheduledMessageId);
+    if (ctx.private && !wasForgotten(scheduledMessageId))
+      notifyLostMessage(db, logger, scheduledMessageId);
     return;
   }
   if (msg.status === 'cancelled') return;

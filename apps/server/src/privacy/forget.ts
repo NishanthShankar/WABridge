@@ -27,6 +27,7 @@ import {
   type ForgetPerson,
   forgetHooks,
 } from './forget-hooks.js';
+import { markForgotten } from './forgotten-ids.js';
 
 type Database = ReturnType<typeof createDatabase>;
 
@@ -332,6 +333,7 @@ export async function forgetPhone(
     });
   }
 
+  markForgotten(messageIds);
   const jobs = await dropJobs(queue, messageIds, ruleIds, logger);
   removed.queueJobs = jobs.removed;
 
@@ -341,10 +343,18 @@ export async function forgetPhone(
     removed.chatState = forgetChatState(sock, jids);
   }
   const tokens = [phone, ...lids];
-  const mentions = (payload: unknown) =>
-    tokens.some((t) =>
-      new RegExp(`(?<![0-9])${t}(?![0-9])`).test(JSON.stringify(payload)),
-    );
+  // Who cast a held vote: its sender, and the chat for a vote in a 1:1 poll (a group's id
+  // can hold its creator's number, so it is never read as a person)
+  const userOf = (j: unknown) =>
+    typeof j === 'string' ? j.split('@')[0].split(':')[0] : '';
+  const mentions = (payload: Record<string | symbol, unknown>) => {
+    const chat = typeof payload.chatId === 'string' ? payload.chatId : '';
+    return [
+      userOf(payload.from),
+      userOf(payload.fromLid),
+      chat.endsWith('@g.us') ? '' : userOf(chat),
+    ].some((u) => u !== '' && tokens.includes(u));
+  };
   for (const db of dbs) removed.heldVotes += forgetHeldVotes(db, mentions);
 
   // The WhatsApp login and its archived copies
@@ -426,6 +436,7 @@ export async function forgetGroup(
     });
   }
 
+  markForgotten(messageIds);
   const jobs = await dropJobs(queue, messageIds, [], logger);
   removed.queueJobs = jobs.removed;
 

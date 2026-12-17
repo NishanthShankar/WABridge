@@ -117,8 +117,8 @@ export function forgetHeldVotes(
   let dropped = 0;
   for (const [id, held] of [...box]) {
     if (!matches(held.payload)) continue;
-    clearTimeout(held.timer);
-    box.delete(id);
+    // As if it ran out unacknowledged: its row goes and the poll is open to vote again
+    expire(owner, id);
     dropped++;
   }
   return dropped;

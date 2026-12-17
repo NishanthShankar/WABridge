@@ -23,6 +23,12 @@ const PERSON_JID =
 const OLD_GROUP = /(?<![\w.])\d{6,20}-\d{6,20}@g\.us\b/g;
 /** A bare phone number (10 to 15 digits) not inside a longer word or number */
 const BARE_NUMBER = /(?<![\dA-Za-z])\+?\d{10,15}(?!\d|@g\.us)/g;
+/**
+ * A number written with spaces or dashes: "+91 98123 45678", "+1-415-555-0100", "98123 45678".
+ * Only with a leading + or as two groups of five, so dates and times are left alone.
+ */
+const SPACED_NUMBER =
+  /(?<![\dA-Za-z+])(?:\+\d{1,4}(?:[ -]\d{1,5}){2,5}|\d{5}[ -]\d{5})(?![\dA-Za-z])/g;
 
 /** Fields that only ever hold a person's name or a message's content. */
 const HIDDEN_FIELDS = new Set([
@@ -46,6 +52,7 @@ export function scrubString(s: string): string {
   return s
     .replace(PERSON_JID, '<jid>')
     .replace(OLD_GROUP, '<group>')
+    .replace(SPACED_NUMBER, '<number>')
     .replace(BARE_NUMBER, '<number>');
 }
 
@@ -127,7 +134,15 @@ export function scrubValue(
   }
   const out: Record<string, unknown> = {};
   for (const [k, val] of Object.entries(v)) {
-    out[k] =
+    // Maps keyed by JID ("who has our key") name people in their keys: hide them, keeping
+    // one entry each
+    let key = scrubString(k);
+    if (key !== k && key in out) {
+      let n = 2;
+      while (`${key}#${n}` in out) n++;
+      key = `${key}#${n}`;
+    }
+    out[key] =
       HIDDEN_FIELDS.has(k) && val != null && val !== ''
         ? '<hidden>'
         : scrubValue(val, depth + 1, seen);

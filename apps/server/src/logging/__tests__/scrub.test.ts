@@ -133,3 +133,20 @@ describe('installConsoleGuard', () => {
     ]);
   });
 });
+
+describe('numbers in other places', () => {
+  it('hides a JID used as a key, and numbers written with spaces or dashes', () => {
+    expect(
+      scrubValue({
+        '919800000001@s.whatsapp.net': 1,
+        '123450000000001:2@lid': 2,
+      }),
+    ).toEqual({ '<jid>': 1, '<jid>#2': 2 });
+    expect(
+      scrubString('call +91 98000 00001 or 98000-00001 or +1-415-555-0100'),
+    ).toBe('call <number> or <number> or <number>');
+    expect(scrubString('at 2026-12-14 02:44:01, 3 of 12')).toBe(
+      'at 2026-12-14 02:44:01, 3 of 12',
+    );
+  });
+});

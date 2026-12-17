@@ -18,7 +18,7 @@ import argparse, datetime, os, pathlib, re, shutil, sys, time
 LOG_DIR = pathlib.Path(os.environ.get("WABRIDGE_LOG_DIR", pathlib.Path.home() / "dev/WABridge/logs"))
 KEEP_DAYS = int(os.environ.get("WABRIDGE_LOG_KEEP_DAYS", "7"))
 # The server's and the tunnel's output
-LOGS = ["stdout.log", "stderr.log", "tunnel-stderr.log", "tunnel-stdout.log"]
+LOGS = ["stdout.log", "stderr.log", "tunnel-stderr.log", "tunnel-stdout.log", "key-alert.err.log"]
 ROTATED = re.compile(r"^(?P<base>.+\.log)\.\d{8}-\d{6}$")
 
 

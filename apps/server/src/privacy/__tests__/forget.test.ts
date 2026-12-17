@@ -25,6 +25,7 @@ import {
   findMessage,
   rememberMessage,
 } from '../../messages/recent-messages.js';
+import { setPollSiblings } from '../../polls/poll-accounts.js';
 import { holdVote, pendingVotes } from '../../polls/stealth-inbox.js';
 import { deleteOldMessages } from '../../scheduling/history-cleanup.js';
 import { clearForgetHooks, registerForgetHook } from '../forget-hooks.js';
@@ -38,6 +39,8 @@ const OTHER = '919800000009';
 const OTHER_LID = '123450000000009';
 const GROUP = '120363000000000001@g.us';
 const OTHER_GROUP = '120363000000000002@g.us';
+// An old-style group id carries its creator's phone number: here, the person's
+const OLD_GROUP = `${PHONE}-1600000000@g.us`;
 
 function setup() {
   const db = createDatabase(':memory:');
@@ -75,6 +78,9 @@ function setup() {
   });
   put(`session-${OTHER_LID}_1.0`, { s: 1 });
   put(`lid-mapping-${OTHER}`, OTHER_LID);
+  put(`sender-key-${OLD_GROUP}::${OTHER_LID}_1::0`, { k: 1 });
+  put(`sender-key-${OLD_GROUP}::555000000000000_1::3`, { k: 1 });
+  put(`sender-key-${OLD_GROUP}::${LID}_1::0`, { k: 1 });
   put('pre-key-12', { p: 1 });
   put('creds', { me: OUR });
   put(`session-${LID}_1.0`, { s: 0 }, 'archive');
@@ -273,8 +279,19 @@ function setup() {
     message: { conversation: 'x' },
     messageTimestamp: at,
   });
-  holdVote(db, { pollId: 'pg', voter: `${LID}@lid`, phone: PHONE });
-  holdVote(db, { pollId: 'pg', voter: `${OTHER_LID}@lid`, phone: OTHER });
+  // As the listener holds them: sender phone, sender LID, chat
+  holdVote(db, {
+    pollId: 'pg',
+    from: PHONE,
+    fromLid: `${LID}@lid`,
+    chatId: OLD_GROUP,
+  });
+  holdVote(db, {
+    pollId: 'pg',
+    from: OTHER,
+    fromLid: `${OTHER_LID}@lid`,
+    chatId: OLD_GROUP,
+  });
 
   // The queue: jobs by id, schedulers by key
   const jobs = new Set(['msg-m1', 'msg-m9', 'msg-mg']);
@@ -290,11 +307,12 @@ function setup() {
     },
   };
 
+  const health = { phoneNumber: OUR as string | null };
   const ctx = {
     db,
     tenantId: 't1',
     getSocket: () => sock,
-    getHealth: () => ({ account: { phoneNumber: OUR } }),
+    getHealth: () => ({ account: { phoneNumber: health.phoneNumber } }),
     signalKeys: createSignalKeyAccess(db, key, () => sock),
   } as unknown as AppContext;
   const app = new Hono();
@@ -348,10 +366,15 @@ function setup() {
     memory,
     membership,
     connected,
+    health,
+    putArchived: (k: string, v: unknown) => put(k, v, 'archive'),
   };
 }
 
-afterEach(() => clearForgetHooks());
+afterEach(() => {
+  clearForgetHooks();
+  setPollSiblings(null);
+});
 
 describe('POST /api/forget/phone', () => {
   it('removes everything about the person, by phone and LID, and nothing about anyone else', async () => {
@@ -383,7 +406,7 @@ describe('POST /api/forget/phone', () => {
       recentMessages: 2,
       chatState: 0,
       heldVotes: 1,
-      signalKeys: 8,
+      signalKeys: 9,
       archivedSignalKeys: 2,
       keyRecipients: 1,
     });
@@ -449,6 +472,8 @@ describe('POST /api/forget/phone', () => {
         'creds',
         `lid-mapping-${OTHER}`,
         'pre-key-12',
+        `sender-key-${OLD_GROUP}::${OTHER_LID}_1::0`,
+        `sender-key-${OLD_GROUP}::555000000000000_1::3`,
         `sender-key-memory-${GROUP}`,
         `session-${OTHER_LID}_1.0`,
       ].sort(),
@@ -458,7 +483,7 @@ describe('POST /api/forget/phone', () => {
     expect(t.sock.signalRepository.lidMapping.mappingCache.size).toBe(0);
     expect(findMessage(t.sock, [GROUP], 'C')).not.toBeNull();
     expect(findMessage(t.sock, [GROUP], 'B')).toBeNull();
-    expect(pendingVotes(t.db).map((v) => v.phone)).toEqual([OTHER]);
+    expect(pendingVotes(t.db).map((v) => v.from)).toEqual([OTHER]);
 
     // Asking again: nothing left
     const again = await t.post('/api/forget/phone', { phone: PHONE });
@@ -489,6 +514,37 @@ describe('POST /api/forget/phone', () => {
     expect(own.status).toBe(400);
     expect(own.body.error).toBe('own_number');
     expect(t.keyNames(authState)).toContain('creds');
+  });
+});
+
+describe('forgetting the creator of an old-style group', () => {
+  it('takes only their own key for it, never the other members’ or ours', async () => {
+    const t = setup();
+    expect((await t.post('/api/forget/phone', { phone: PHONE })).status).toBe(
+      200,
+    );
+    const keys = t.keyNames(authState);
+    expect(keys).toContain(`sender-key-${OLD_GROUP}::${OTHER_LID}_1::0`);
+    expect(keys).toContain(`sender-key-${OLD_GROUP}::555000000000000_1::3`);
+    expect(keys).not.toContain(`sender-key-${OLD_GROUP}::${LID}_1::0`);
+  });
+});
+
+describe('the account’s own number', () => {
+  it('is refused while pairing, when only an archived login knows it', async () => {
+    const t = setup();
+    const ARCHIVED = '919800000055';
+    t.putArchived('creds', {
+      me: {
+        id: `${ARCHIVED}:4@s.whatsapp.net`,
+        lid: '777000000000000:4@lid',
+      },
+    });
+    t.connected.on = false;
+    t.health.phoneNumber = null;
+    const res = await t.post('/api/forget/phone', { phone: ARCHIVED });
+    expect(res.status).toBe(400);
+    expect(res.body.error).toBe('own_number');
   });
 });
 
@@ -545,6 +601,41 @@ describe('POST /api/forget/group', () => {
       (await t.post('/api/forget/group', { groupId: GROUP })).body.error,
     ).toBe('not_connected');
     expect(t.db.select().from(groups).all()).toHaveLength(2);
+  });
+
+  it('refuses while another number of the tenant is still in the group', async () => {
+    const t = setup();
+    const sibling = { state: 'member' as 'member' | 'left' | 'offline' };
+    setPollSiblings(() => [
+      {
+        db: createDatabase(':memory:'),
+        getSocket: () =>
+          sibling.state === 'offline'
+            ? null
+            : ({
+                user: { id: '919800000066:2@s.whatsapp.net' },
+                async groupMetadata() {
+                  if (sibling.state === 'left')
+                    throw Object.assign(new Error('x'), { data: 404 });
+                  return {
+                    participants: [{ id: '919800000066@s.whatsapp.net' }],
+                  };
+                },
+              } as never),
+      },
+    ]);
+    const member = await t.post('/api/forget/group', { groupId: GROUP });
+    expect(member.status).toBe(409);
+    expect(member.body.error).toBe('still_member');
+    sibling.state = 'offline';
+    expect(
+      (await t.post('/api/forget/group', { groupId: GROUP })).body.error,
+    ).toBe('check_failed');
+    expect(t.db.select().from(groups).all()).toHaveLength(2);
+    sibling.state = 'left';
+    expect((await t.post('/api/forget/group', { groupId: GROUP })).status).toBe(
+      200,
+    );
   });
 
   it('takes a group id only', async () => {

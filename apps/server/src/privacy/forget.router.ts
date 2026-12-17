@@ -4,6 +4,8 @@ import { Hono } from 'hono';
 import type { Logger } from 'pino';
 import { z } from 'zod';
 import { getContext } from '../context.js';
+import { diskDbOf } from '../db/private.js';
+import { siblingsOf } from '../polls/poll-accounts.js';
 import { ownJids } from '../webhooks/jid.js';
 import { forgetGroup, forgetPhone, phoneDigits } from './forget.js';
 
@@ -35,12 +37,17 @@ export function createForgetRouter(queue?: Queue, logger?: Logger) {
         { error: 'invalid_phone', message: 'phone must be one phone number' },
         400,
       );
-    // Forgetting this account's own number would drop its own login keys
+    // Forgetting this account's own number would drop its own login keys. Ask everything that
+    // knows it: the socket, the last health report, and every login kept (live or archived),
+    // since the socket knows nothing while pairing and an archived login can be put back
     const sock = ctx.getSocket?.();
-    const own = sock
-      ? [...ownJids(sock)].map((j) => j.split('@')[0])
-      : [ctx.getHealth?.().account?.phoneNumber].filter(Boolean);
-    if (own.includes(phone))
+    const own = new Set<string>([
+      ...(sock ? [...ownJids(sock)].map((j) => j.split('@')[0]) : []),
+      ...[ctx.getHealth?.().account?.phoneNumber ?? ''].filter(Boolean),
+      ...(ctx.signalKeys?.ownIds() ?? []),
+    ]);
+    const lids = ctx.signalKeys?.lidsOf(phone) ?? [];
+    if (own.has(phone) || lids.some((l) => own.has(l)))
       return c.json(
         { error: 'own_number', message: 'This is the account’s own number' },
         400,
@@ -85,6 +92,30 @@ export function createForgetRouter(queue?: Queue, logger?: Logger) {
         },
         409,
       );
+    // A seal belongs to the whole tenant: the other numbers of a multiuser tenant must have
+    // left too, or the group's next messages to them would arrive readable
+    for (const sibling of siblingsOf(diskDbOf(ctx.db))) {
+      const other = sibling.getSocket();
+      const gone = other ? await hasLeft(other, groupId) : null;
+      if (gone === null)
+        return c.json(
+          {
+            error: 'check_failed',
+            message:
+              'Could not check that every number of this account left the group. Try again when they are all connected.',
+          },
+          503,
+        );
+      if (!gone)
+        return c.json(
+          {
+            error: 'still_member',
+            message:
+              'Another number of this account is still in the group. Leave it there first.',
+          },
+          409,
+        );
+    }
     const result = await forgetGroup(ctx, groupId, queue, logger);
     logger?.info(
       { tenant: ctx.tenantId, kind: 'group', total: result.total },
